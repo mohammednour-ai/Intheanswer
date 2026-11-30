@@ -10,17 +10,29 @@ import { inSendWindow, localDate } from "../time";
 /**
  * Calling rules, enforced in code at the moment a call is about to be placed.
  *
- * The agent's voice is synthesized, and the CRTC's Unsolicited
- * Telecommunications Rules allow a solicitation call that conveys a
- * synthesized voice only with the express consent of the person called;
- * calls to businesses are not exempt from that part of the rules. So the first
- * rule is consent: no call_consents row, no call. There is no cold calling
- * mode, and none should be added without legal advice.
+ * No unsolicited call to a clinic number by anyone: not the phone assistant,
+ * not the owner, not a contractor. Two parts of the CRTC's Unsolicited
+ * Telecommunications Rules stand behind that. A solicitation call that conveys
+ * a synthesized voice needs the express consent of the person called, and
+ * calls to businesses are not exempt. And Part III s. 28 bars telemarketing to
+ * healthcare facilities, by a person as much as by a machine; the term may
+ * cover clinics. Until a lawyer has reviewed it, the default is no.
+ *
+ * So the first rule is a stored request: no call_consents row for this number
+ * and this kind of caller, no call. `requestProblem` is that rule, and both
+ * dial functions run it: `placeCall` (the assistant, engine.ts) and
+ * `dialAsPerson` (a call back by a person, callbacks.ts). Nothing bypasses it:
+ * no setting, no role, no flag. Every refusal is kept in call_refusals.
+ * There is no cold calling mode and no call list, and none should be added
+ * without legal advice. We send no faxes.
  */
 
 export const MAX_ATTEMPTS = 2;             // the call itself and one retry
 export const CONSENT_VALID_DAYS = 14;      // a request to be called goes stale
 export const REQUEST_EXPIRY_DAYS = 5;      // a queued call nobody could place is dropped
+
+/** Who dials: the phone assistant, or a person calling back. */
+export type Caller = "agent" | "person";
 
 export interface CallCheck {
   outcome: "call" | "block" | "defer";
@@ -96,39 +108,70 @@ export function callsReady(): { ok: boolean; missing: string[] } {
   return { ok: missing.length === 0, missing };
 }
 
-/** Outbound calls started today (Toronto), for the daily cap. */
+/** Calls the assistant started today (Toronto), for the daily cap. A person's call back is not counted. */
 export async function callsStartedToday(now: Date): Promise<number> {
   const [r] = await db()<{ n: number }[]>`
     select count(*)::int as n from calls
-    where direction='outbound' and dry_run = false and started_at is not null
+    where direction='outbound' and placed_by='agent' and dry_run = false and started_at is not null
       and (started_at at time zone 'America/Toronto')::date = ${localDate(now)}::date`;
   return r.n;
 }
 
 /**
- * Every check before dialling. Absolute refusals first, then timing and caps
- * (which only delay). Run under the caller's lock so two workers cannot both
- * pass the daily cap.
+ * The rule every outbound call must pass, whoever dials: this number is not on
+ * the do-not-call list, the clinic has not stopped contact, and there is a
+ * stored request, still standing and not stale, for this number and for this
+ * kind of caller. Returns why the call is refused, or null when it may be made.
+ * There is no way around it.
+ */
+export async function requestProblem(
+  c: { phone: string; clinic_id: string | null; consent_id: string | null },
+  caller: Caller,
+  now = new Date(),
+): Promise<string | null> {
+  const sql = db();
+  const sup = await isPhoneSuppressed(c.phone);
+  if (sup.suppressed) return `the number is on the do-not-call list (${sup.reason})`;
+  if (c.clinic_id) {
+    const [cl] = await sql<{ status: string }[]>`select status::text from clinics where id=${c.clinic_id}`;
+    if (cl && (cl.status === "do_not_contact" || cl.status === "suppressed")) return `clinic is ${cl.status}`;
+  }
+  const [consent] = c.consent_id
+    ? await sql<{ phone: string; caller: Caller; revoked_at: Date | null; granted_at: Date }[]>`
+        select phone, caller, revoked_at, granted_at from call_consents where id=${c.consent_id}`
+    : [];
+  if (!consent) return "no stored request to be called: we only call a number a clinic asked us to call";
+  if (consent.revoked_at) return "the request to be called was withdrawn";
+  if (consent.phone !== c.phone) return "the request to be called was for a different number";
+  if (consent.caller !== caller) {
+    return caller === "person" ? "the request on record is for a call from the assistant, not from a person" : "the request on record is for a call from a person, not from the assistant";
+  }
+  if (now.getTime() - consent.granted_at.getTime() > CONSENT_VALID_DAYS * 86400e3) return `the request to be called is more than ${CONSENT_VALID_DAYS} days old`;
+  return null;
+}
+
+/** Keep a refused call: who would have dialled, which number, and why not. Never throws: a refusal stands whether or not it could be written down. */
+export async function logRefusal(r: { placedBy: Caller; phone: string; clinicId: string | null; callId?: string | null; consentId?: string | null; actor?: string | null; reason: string }): Promise<void> {
+  try {
+    await db()`
+      insert into call_refusals (placed_by, phone, clinic_id, call_id, consent_id, actor, reason)
+      values (${r.placedBy}, ${r.phone}, ${r.clinicId}, ${r.callId ?? null}, ${r.consentId ?? null}, ${r.actor ?? null}, ${r.reason.slice(0, 500)})`;
+  } catch (e) {
+    console.error("[calls] a refused call could not be logged", (e as Error).message);
+  }
+}
+
+/**
+ * Every check before the assistant dials. Absolute refusals first, then timing
+ * and caps (which only delay). Run under the caller's lock so two workers
+ * cannot both pass the daily cap.
  */
 export async function checkCall(c: CallCandidate, s: AppSettings, now = new Date(), opts: { dryRun?: boolean } = {}): Promise<CallCheck> {
   const sql = db();
   const later = (minutes: number) => new Date(now.getTime() + minutes * 60e3);
 
-  const sup = await isPhoneSuppressed(c.phone);
-  if (sup.suppressed) return { outcome: "block", reason: `the number is on the do-not-call list (${sup.reason})` };
-  if (c.clinic_id) {
-    const [cl] = await sql<{ status: string }[]>`select status::text from clinics where id=${c.clinic_id}`;
-    if (cl && (cl.status === "do_not_contact" || cl.status === "suppressed")) return { outcome: "block", reason: `clinic is ${cl.status}` };
-  }
-  const [consent] = c.consent_id
-    ? await sql<{ phone: string; revoked_at: Date | null; granted_at: Date }[]>`select phone, revoked_at, granted_at from call_consents where id=${c.consent_id}`
-    : [];
-  if (!consent) return { outcome: "block", reason: "no recorded request to be called: the agent only calls numbers a clinic asked us to call" };
-  if (consent.revoked_at) return { outcome: "block", reason: "the request to be called was withdrawn" };
-  if (consent.phone !== c.phone) return { outcome: "block", reason: "the request to be called was for a different number" };
-  if (now.getTime() - consent.granted_at.getTime() > CONSENT_VALID_DAYS * 86400e3) {
-    return { outcome: "block", reason: `the request to be called is more than ${CONSENT_VALID_DAYS} days old` };
-  }
+  const problem = await requestProblem(c, "agent", now);
+  if (problem) return { outcome: "block", reason: problem };
   if (c.attempts >= MAX_ATTEMPTS) return { outcome: "block", reason: `already tried ${MAX_ATTEMPTS} times` };
   if (now.getTime() - c.created_at.getTime() > REQUEST_EXPIRY_DAYS * 86400e3) {
     return { outcome: "block", reason: `not placed within ${REQUEST_EXPIRY_DAYS} days of the request` };

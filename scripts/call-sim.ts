@@ -23,6 +23,7 @@ import { FALLBACK_LINE, checkSpoken, hearsOptOut } from "../src/lib/calls/guard"
 import { ASKS_TO_SEND, LINES, MAX_NAME_MISSES, inboundGreeting, outboundGreeting } from "../src/lib/calls/engine";
 import { BUYING_LINES, PAINS, checkPlaybook, fixedSentences, linkSent, readBack, type Pain } from "../src/lib/calls/playbook";
 import { findClinics } from "../src/lib/calls/lookup";
+import { promisesCall } from "../src/lib/calls/callbacks";
 import { answersFor } from "../src/lib/answers";
 
 /** The sample report as a brief. It needs no database; when one is reachable, the approved answers are read from it. */
@@ -73,7 +74,7 @@ async function main() {
   let found: { id: string; name: string; city: string | null }[] = [];
   let misses = 0;
   // where the call stands against the playbook (the engine keeps the same on the call row)
-  const st = { pains: [] as Pain[], buying: false, declined: false, reassured: false, pillars: [] as PillarKey[], pendingCheckout: null as OnlineTier | null, unclear: 0 };
+  const st = { pains: [] as Pain[], buying: false, declined: false, reassured: false, pillars: [] as PillarKey[], pendingCheckout: null as OnlineTier | null, unclear: 0, callback: false };
   const opening = inbound
     ? inboundGreeting(null)
     : outboundGreeting({ contactName: null, clinic: brief.clinic?.name ?? null, source: "web_form" });
@@ -125,7 +126,10 @@ async function main() {
       `stage ${turn.stage}`, st.pains.length ? `pains ${st.pains.join(",")}` : "", turn.buying_signal ? "buying signal" : "", turn.declined ? "declined" : "",
       turn.not_decision_maker ? "not the decision maker" : "", turn.follow_up_ok ? "follow-up agreed" : "",
       turn.handoff_note ? `hand over to the owner: ${turn.handoff_note}` : "",
+      turn.callback_ok ? "asked for a call back: the request would be stored" : "",
     ].filter(Boolean).join(" · ");
+    const leaving = turn.action === "do_not_call" || turn.action === "do_not_contact" || turn.action === "wrong_number";
+    if (turn.callback_ok && !leaving) st.callback = true;
 
     // The engine's own steps for a caller with no code: look the name up, ask, and attach the report on a yes.
     if (inbound && !brief.clinic && turn.action === "continue") {
@@ -180,6 +184,11 @@ async function main() {
       }
     } else if (!checked.ok) {
       note = `stopped before it was spoken: ${checked.flags.map((f) => f.message).join("; ")}`;
+    }
+    // As in the engine: "he'll call you" is said only once the caller has asked for that call. Otherwise it becomes the question.
+    if (!note && checked.ok && !leaving && !st.callback && promisesCall(checked.text)) {
+      note = "stopped: a call back is promised only after the caller has asked for one";
+      checked = { ok: true, flags: [], text: BUYING_LINES.callbackAsk(brief.contact.ownerName) };
     }
     if (note) console.log(`\n[${note}]\n[the model wrote: ${turn.say}]`);
     st.unclear = /\b(say (it|that) again|repeat that|didn'?t (quite )?catch|missed that)\b/i.test(checked.text) ? st.unclear + 1 : 0;

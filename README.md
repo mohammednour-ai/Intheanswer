@@ -235,6 +235,24 @@ with the real model through `npm run call:sim`.
   2. the owner records that a clinic asked another way (Portal > clinic > "This clinic asked to be
      called"), with a note of what they said.
   Do not add a cold-calling mode without legal advice.
+- **Nobody phones a clinic that did not ask** (rule of 29 November 2026). Not the assistant, not the
+  owner, not a contractor, and no fax either. Part III s. 28 of the same CRTC rules bars telemarketing to
+  healthcare facilities, by a person as much as by a machine, and the term may cover clinics; until a
+  lawyer has reviewed it the default is no. There is no first contact by phone and no call list.
+  - One rule, `requestProblem` in `rules.ts`, is run by both dial functions: `placeCall` (the assistant)
+    and `dialAsPerson` (a call back by a person, `callbacks.ts`). It needs a `call_consents` row for that
+    number, for that kind of caller (`caller` is `agent` or `person`; one does not allow the other), not
+    withdrawn and at most 14 days old. No setting, role or flag bypasses it.
+  - A request for a person's call is stored in three ways: on a call, when the caller asks for a call
+    back or says a clear yes to "Would you like … to call you back at this number?" (`callback_ok`);
+    on the quote page, where the clinic leaves its number; or recorded by the owner on the clinic's page.
+    The assistant never says that someone will call unless that request is stored: such a line is
+    replaced by the question.
+  - Portal > Calls > "Call backs you were asked for" is where a call back starts. The number and the
+    call brief (the facts of the clinic's report) are shown only after the check has passed. Tasks and
+    alerts to the owner no longer carry a caller's number.
+  - Every refused call, the assistant's or a person's, is kept in `call_refusals` and listed on the same
+    page. Migration: `supabase/migrations/20261129000001_call_rules.sql`.
 - **Calls to our number** are answered by the same agent (`POST /api/voice/incoming`). A caller is
   matched by a number that asked for a call before, by the number the clinic publishes on its own site,
   by the six-digit report code (shown with our number on the report page and on `/call`), or by the

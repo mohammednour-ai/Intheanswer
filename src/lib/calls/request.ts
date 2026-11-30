@@ -9,14 +9,17 @@ import { nextWindowStart } from "../sending/rules";
 import { inSendWindow } from "../time";
 import { VOICE_NAME } from "../brand";
 import { displayPhone, normalizeCanadianPhone } from "./phone";
-import { isPhoneSuppressed } from "./rules";
+import { isPhoneSuppressed, type Caller } from "./rules";
+import { recordCallbackRequest } from "./callbacks";
 
 /**
- * How a call comes to be queued. There are exactly two ways, and both record
- * who asked for it:
+ * How a call from the assistant comes to be queued. There are exactly two
+ * ways, and both record who asked for it:
  *   1. the clinic asks, on the page its report links to (`requestCall`);
  *   2. the owner records that a clinic asked some other way: in an email
  *      reply, on the phone, in person (`scheduleOwnerCall`).
+ * A clinic that asked for a person instead is recorded the same way and
+ * handled in callbacks.ts. Nobody phones a clinic that did not ask.
  */
 
 const TOKEN_RE = /^[A-Za-z0-9_-]{16,64}$/;
@@ -208,7 +211,10 @@ export type OwnerSource = keyof typeof OWNER_SOURCES;
  * vouching for the request, so this is only reachable from the portal, and
  * the note saying how the clinic asked is required.
  */
-export async function scheduleOwnerCall(input: { clinicId: string; phone: string; name?: string; source: string; note: string; actorEmail: string }, now = new Date()): Promise<RequestResult> {
+export async function scheduleOwnerCall(
+  input: { clinicId: string; phone: string; name?: string; source: string; note: string; actorEmail: string; /** Who the clinic asked to hear from. */ caller?: Caller },
+  now = new Date(),
+): Promise<RequestResult> {
   const sql = db();
   if (!(input.source in OWNER_SOURCES)) return { ok: false, message: "Choose how the clinic asked for the call." };
   const note = input.note.replace(/\s+/g, " ").trim().slice(0, 500);
@@ -220,6 +226,15 @@ export async function scheduleOwnerCall(input: { clinicId: string; phone: string
   if (c.status === "do_not_contact" || c.status === "suppressed") return { ok: false, message: `This clinic is ${c.status.replace(/_/g, " ")}: it is not called.` };
   const sup = await isPhoneSuppressed(phone);
   if (sup.suppressed) return { ok: false, message: `That number is on the do-not-call list (${sup.reason}).` };
+  if (input.caller === "person") {
+    // The clinic asked for a person. The request is stored; the call itself is started from the Calls page, through the dial check.
+    const src = input.source as OwnerSource;
+    await recordCallbackRequest({
+      clinicId: c.id, phone, contactName: input.name ?? null, source: src, note, recordedBy: input.actorEmail,
+      wording: `The clinic ${OWNER_SOURCES[src]} for a person to call it at this number. Recorded by the owner.`,
+    }, now);
+    return { ok: true, message: `Call back to ${displayPhone(phone)} recorded. Start it from the Calls page.` };
+  }
   const [live] = await sql`select 1 from calls where clinic_id=${c.id} and status in ('queued', 'dialing', 'in_progress') limit 1`;
   if (live) return { ok: false, message: "A call to this clinic is already queued or in progress." };
   const s = await getSettings();

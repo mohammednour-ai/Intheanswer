@@ -18,8 +18,9 @@ import { BUYING_LINES, PAINS, checkPlaybook, iceBreaker, linkSent, readBack, sta
 import { briefForClinic, generalBrief, linkRecipient, type CallBrief } from "./brief";
 import { claudeBrain, claudeReviewer, numberAnswer, type Action, type Brain, type Reviewer, type TranscriptLine } from "./agent";
 import { FALLBACK_LINE, checkSpoken, hearsOptOut, type SpokenFlag } from "./guard";
-import { displayPhone, lastTen, normalizeCanadianPhone, spokenCode } from "./phone";
-import { MAX_ATTEMPTS, callsReady, checkCall, stopAllContact, suppressPhone } from "./rules";
+import { displayPhone, lastTen, normalizeCanadianPhone, speakablePhone, spokenCode } from "./phone";
+import { MAX_ATTEMPTS, callsReady, checkCall, logRefusal, stopAllContact, suppressPhone } from "./rules";
+import { promisesCall, recordCallbackRequest } from "./callbacks";
 import { conversationRelay, hangUp, sayAndHangUp, sayAndListen } from "./twiml";
 import { relayActionUrl, relaySocketUrl, relayWanted } from "./relayConfig";
 import { findClinics } from "./lookup";
@@ -87,6 +88,8 @@ interface Signals {
   summary_wanted?: boolean;           // a summary email is written after the call (it waits for the owner's approval)
   follow_up_ok?: boolean;             // the caller agreed to one follow-up email
   not_decision_maker?: boolean;
+  /** The caller asked for a person to call back: "requested" once that request is stored, "no_number" when the number they are on is not known. */
+  callback?: "requested" | "no_number";
   playbook_blocks?: number;
 }
 
@@ -202,6 +205,11 @@ export async function placeCall(callId: string, ctx: Pick<JobContext, "log">, no
     return check;
   });
 
+  if (decision.outcome === "block") {
+    // refused, not delayed: kept where every refused call is kept, the assistant's and a person's
+    await logRefusal({ placedBy: "agent", phone: call.phone, clinicId: call.clinic_id, callId, consentId: call.consent_id, actor: "worker", reason: decision.reason });
+    await ctx.log("call refused", { reason: decision.reason });
+  }
   if (decision.outcome === "skip" || decision.outcome === "block" || decision.outcome === "dry") return decision;
   if (decision.outcome === "defer") {
     const seconds = Math.max(60, Math.ceil(((decision.retryAt ?? new Date(now.getTime() + 3600e3)).getTime() - now.getTime()) / 1000));
@@ -364,11 +372,37 @@ async function recordHandoff(c: CallRow, note: string) {
   const first = !(c.signals.handoff?.length);
   c.signals.handoff = [...(c.signals.handoff ?? []), note].slice(-5);
   if (!first) return;
+  // No number here: a clinic is phoned only when it asked for that, and then from the Calls page, through the dial check.
+  const how = `Follow up by email. If they asked for a call back, it is listed under "Call backs you were asked for" on the Calls page; a number that did not ask is not phoned.`;
+  const link = `Transcript: ${env().APP_URL}/portal/calls#call-${c.id}`;
   await sql`insert into owner_tasks (kind, clinic_id, title, body)
-            values ('escalation', ${c.clinic_id}, ${`Phone call: ${who} needs you`}, ${`${note}\n\nNumber: ${displayPhone(c.phone)}${c.contact_name ? ` (${c.contact_name})` : ""}\nTranscript: ${env().APP_URL}/portal/calls#call-${c.id}`})`;
+            values ('escalation', ${c.clinic_id}, ${`Phone call: ${who} needs you`}, ${`${note}\n\n${how}\n${link}`})`;
   await queueOwnerMail("owner_alert", `call-handoff:${c.id}`, `Phone call: ${who} needs you`,
-    [`On a call with our phone assistant, ${who} needs a person.`, ``, note, ``, `Number: ${displayPhone(c.phone)}${c.contact_name ? ` (${c.contact_name})` : ""}`,
-     `Transcript: ${env().APP_URL}/portal/calls#call-${c.id}`].join("\n"));
+    [`On a call with our phone assistant, ${who} needs a person.`, ``, note, ``, how, link].join("\n"));
+}
+
+/**
+ * The caller asked for a person to call back, or said a clear yes when asked. That yes is stored as
+ * the request the call back rests on (the number they are on, this call as the evidence), and the
+ * owner is told. Without it nobody phones them: `dialAsPerson` refuses.
+ */
+async function noteCallback(c: CallRow) {
+  if (c.signals.callback) return;
+  const who = c.brief?.clinic?.name ?? "A caller";
+  const made = await recordCallbackRequest({
+    clinicId: c.clinic_id, reportId: c.report_id, phone: c.phone, contactName: c.contact_name, source: "call", callId: c.id, recordedBy: "assistant",
+    wording: `On a call with ${VOICE_NAME} on ${formatLongDate(new Date())}, the caller asked for a person to call back at the number they were on.`,
+  });
+  c.signals.callback = made ? "requested" : "no_number";
+  const page = `${env().APP_URL}/portal/calls#callbacks-h`;
+  if (!made) {
+    await recordHandoff(c, "Asked for a call back, but the number they phoned from is not known, so none can be made. They were given your number and email.");
+    return;
+  }
+  await addTurn(c.id, "system", "The caller asked for a call back from a person: the request is stored.");
+  await queueOwnerMail("owner_alert", `call-callback:${c.id}`, `Call back asked for: ${who}`,
+    [`On a call with our phone assistant, ${who} asked for you to call back.`, ``,
+     `Start the call back from the Calls page. The number is shown there once the check has passed:`, page].join("\n"));
 }
 
 /**
@@ -636,6 +670,8 @@ export async function takeTurn(token: string, input: TurnInput): Promise<TurnOut
   // What the caller asked to be emailed. The buying step is the program's own: the plan, its price and
   // its term are read back in the published words, and the link goes out only on a clear yes.
   const leaving = turn.action === "do_not_call" || turn.action === "do_not_contact" || turn.action === "wrong_number";
+  // A call back by a person rests on the caller's own yes, stored now. Nothing else allows one.
+  if (turn.callback_ok && !leaving) await noteCallback(c);
   const plan = isOnlineTier(turn.plan) ? turn.plan : null;
   const wantsCheckout = turn.send === "checkout" && plan != null;
   if (!wantsCheckout) c.state.pendingCheckout = null; // a read-back that is not answered with a yes lapses
@@ -691,6 +727,13 @@ export async function takeTurn(token: string, input: TurnInput): Promise<TurnOut
       playFlags = [];
     }
   }
+  // "He'll call you" is said only once the caller has asked for that call and the request is stored.
+  // Said without one, it becomes the question that was skipped.
+  let askCallback = false;
+  if (checked.ok && !playFlags.length && !leaving && c.signals.callback !== "requested" && promisesCall(checked.text)) {
+    askCallback = true;
+    playFlags = [{ code: "callback_without_request", message: "a call back is promised only after the caller has asked for one" }];
+  }
   // a line that passed is the model's; a stopped one is replaced by a fixed line of ours
   const extra = checked.ok && !playFlags.length ? { fromModel: true } : { blockedText: turn.say, flags: [...checked.flags, ...playFlags] };
   if (!checked.ok) {
@@ -702,7 +745,10 @@ export async function takeTurn(token: string, input: TurnInput): Promise<TurnOut
     // so the call goes on, back on the report
     c.state.offTrack = (c.state.offTrack ?? 0) + 1;
     c.signals.playbook_blocks = c.state.offTrack;
-    checked = { ok: true, text: playFlags.some((f) => f.code === "offer_after_no") ? BUYING_LINES.afterNo : BACK_TO_REPORT, flags: [] };
+    const instead = askCallback
+      ? (c.signals.callback === "no_number" ? BUYING_LINES.callbackNoNumber(owner, speakablePhone(c.brief.contact.phone)) : BUYING_LINES.callbackAsk(owner))
+      : playFlags.some((f) => f.code === "offer_after_no") ? BUYING_LINES.afterNo : BACK_TO_REPORT;
+    checked = { ok: true, text: instead, flags: [] };
   }
   // "could you say that again" twice in a row: the model is told to offer email instead
   c.state.unclear = /\b(say (it|that) again|repeat that|didn'?t (quite )?catch|missed that)\b/i.test(checked.text) ? (c.state.unclear ?? 0) + 1 : 0;
@@ -994,7 +1040,7 @@ export const CALL_RETENTION = { transcriptDays: 180, stuckMinutes: 60 } as const
 export async function callHousekeeping(now = new Date()): Promise<{ stuck: number; transcripts: number }> {
   const sql = db();
   const stale = await sql<{ id: string; status: string }[]>`
-    select id, status from calls where status in ('dialing', 'in_progress') and updated_at < ${new Date(now.getTime() - CALL_RETENTION.stuckMinutes * 60e3)}`;
+    select id, status from calls where status in ('dialing', 'in_progress') and placed_by='agent' and updated_at < ${new Date(now.getTime() - CALL_RETENTION.stuckMinutes * 60e3)}`;
   for (const c of stale) {
     const spoke = c.status === "in_progress" && (await callerSpoke(c.id));
     await sql`update calls set status=${spoke ? "completed" : "failed"}, ended_at=${now}, updated_at=now(),

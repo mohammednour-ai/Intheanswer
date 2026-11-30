@@ -6,6 +6,7 @@ import { requireOwner } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { cancelCall, scheduleOwnerCall } from "@/lib/calls/request";
 import { suppressPhone } from "@/lib/calls/rules";
+import { dialAsPerson, finishPersonCall, type PersonOutcome } from "@/lib/calls/callbacks";
 import { normalizeCanadianPhone } from "@/lib/calls/phone";
 import { isCallVoice } from "@/lib/calls/voices";
 import { relayNumbersFrom } from "@/lib/calls/relayConfig";
@@ -52,9 +53,32 @@ export async function scheduleCallAction(clinicId: string, form: FormData) {
     source: String(form.get("source") ?? ""),
     note: String(form.get("note") ?? ""),
     actorEmail: owner.email,
+    caller: form.get("who") === "person" ? "person" : "agent",
   });
   revalidatePath("/portal/calls");
   redirect(`/portal/clinic/${clinicId}?call=${encodeURIComponent(r.message)}#phone-h`);
+}
+
+/**
+ * The owner is about to phone a clinic back. The dial check runs first: the number is shown only
+ * when a stored request for a person's call stands behind it. A refusal is kept and shown.
+ */
+export async function startCallbackAction(consentId: string) {
+  const owner = await requireOwner();
+  const r = await dialAsPerson({ consentId, actorEmail: owner.email });
+  revalidatePath("/portal/calls");
+  redirect(`/portal/calls?${r.ok ? "cb=started" : `cb=refused&why=${encodeURIComponent(r.reason)}`}#callbacks-h`);
+}
+
+/** How the call back went. "Asked not to be called" puts the number on the do-not-call list. */
+export async function finishCallbackAction(callId: string, form: FormData) {
+  await requireOwner();
+  const outcome = String(form.get("outcome") ?? "");
+  if (outcome === "spoke" || outcome === "no_answer" || outcome === "do_not_call") {
+    await finishPersonCall(callId, outcome as PersonOutcome, String(form.get("note") ?? ""));
+  }
+  revalidatePath("/portal/calls");
+  redirect(`/portal/calls#call-${callId}`);
 }
 
 export async function addCallSuppressionAction(form: FormData) {

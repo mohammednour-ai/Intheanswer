@@ -128,7 +128,7 @@ export interface PlaybookState {
 }
 
 export interface PlaybookFlag {
-  code: "pillar_without_pain" | "too_many_pillars" | "promise_wording" | "reassurance_twice" | "offer_after_no";
+  code: "pillar_without_pain" | "too_many_pillars" | "promise_wording" | "reassurance_twice" | "offer_after_no" | "callback_without_request";
   message: string;
 }
 
@@ -197,9 +197,12 @@ export function linkSent(plan: OnlineTier): string {
 export const BUYING_LINES = {
   reportSent: "Done. I've sent the report to the address it first went to. Is there anything else I can explain?",
   summaryComing: "Of course. We'll email you a short summary of today's call and the plans. Take your time. Is there anything else I can explain?",
-  noAddress: (owner: string) => `I don't have an email address on file for you, so ${owner} will follow up with you directly. Is there anything else I can explain?`,
+  // A person phones a clinic only when the clinic asked for that call. So these lines ask; they never announce a call.
+  noAddress: (owner: string) => `I don't have an email address on file for you. Would you like ${owner} to call you back at this number?`,
   changeByEmail: (owner: string) => `Since you're already on a plan, the change is arranged by email so you're not charged twice. ${owner} will write to you about it. Is there anything else I can explain?`,
-  quoteCallback: (owner: string) => `That one is quoted after a short review, so ${owner} will call you to go through it. Is there anything else I can explain?`,
+  quoteCallback: (owner: string) => `That one is quoted after a short review with ${owner}. Would you like ${owner} to call you back at this number to go through it?`,
+  callbackAsk: (owner: string) => `Would you like ${owner} to call you back at this number?`,
+  callbackNoNumber: (owner: string, ourNumber: string) => `I can't see the number you're calling from, so I can't arrange a call back. You can reach ${owner} at ${ourNumber}.`,
   afterNo: "Of course. Is there anything else in the report I can explain?",
   silenceSummary: "I can't hear anyone, so I'll end the call here and we'll email you a summary. Goodbye.",
 } as const;

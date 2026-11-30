@@ -12,7 +12,9 @@ import { sayAndHangUp, sayAndListen } from "@/lib/calls/twiml";
 import { checkSpoken, hearsOptOut, FALLBACK_LINE } from "@/lib/calls/guard";
 import { allowedAmounts, briefForClinic, briefText, generalBrief, offerLines } from "@/lib/calls/brief";
 import { numberAnswer, reviewTranscript, systemPrompt, type Brain, type AgentTurn, type TranscriptLine } from "@/lib/calls/agent";
-import { isPhoneSuppressed, suppressPhone } from "@/lib/calls/rules";
+import { callsStartedToday, isPhoneSuppressed, suppressPhone } from "@/lib/calls/rules";
+import { dialAsPerson, finishPersonCall, listCallbacks, listRefusals, promisesCall, recordCallbackRequest } from "@/lib/calls/callbacks";
+import { requestQuote } from "@/lib/payments/checkout";
 import { callOffer, cancelCall, consentWording, ensureCallCode, requestCall, scheduleOwnerCall } from "@/lib/calls/request";
 import { callLinkHtml } from "@/lib/calls/reportLink";
 import { findClinics, rankClinics, wordLikeness } from "@/lib/calls/lookup";
@@ -51,7 +53,7 @@ const scriptedBrain: Brain = async (i) => {
 function line(say: string, action: AgentTurn["action"] = "continue", more: Partial<Omit<AgentTurn, "say" | "action">> = {}): AgentTurn {
   return {
     say, action, stage: "facts", pains: [], buying_signal: false, declined: false, not_decision_maker: false,
-    send: null, plan: null, confirmed: false, follow_up_ok: false, handoff_note: null, clinic_search: null, clinic_choice: null, ...more,
+    send: null, plan: null, confirmed: false, follow_up_ok: false, handoff_note: null, callback_ok: false, clinic_search: null, clinic_choice: null, ...more,
   };
 }
 
@@ -435,14 +437,18 @@ describe("placing a call", () => {
     await placeCall(c.id, log, tue10);
     expect(placed).toHaveLength(1);
   });
-  it("never dials without a recorded request", async () => {
+  it("never dials without a stored request, and keeps the refusal", async () => {
     const r = await clinicWithReport();
     await goLive();
     const [c] = await db()<{ id: string }[]>`insert into calls (token, direction, phone, clinic_id) values (${randomToken(24)}, 'outbound', ${PHONE}, ${r.clinicId}) returning id`;
     await placeCall(c.id, log, tue10);
     expect(placed).toHaveLength(0);
     expect(await call(c.id)).toMatchObject({ status: "blocked" });
-    expect((await call(c.id)).last_error).toMatch(/no recorded request/);
+    expect((await call(c.id)).last_error).toMatch(/no stored request/);
+    const refused = await db()`select placed_by, phone, clinic_id, call_id, reason from call_refusals`;
+    expect(refused).toHaveLength(1);
+    expect(refused[0]).toMatchObject({ placed_by: "agent", phone: PHONE, clinic_id: r.clinicId, call_id: c.id });
+    expect(refused[0].reason).toMatch(/no stored request/);
   });
   it("refuses a number that asked not to be called, a withdrawn request and a closed clinic", async () => {
     await goLive();
@@ -579,14 +585,14 @@ describe("the conversation", () => {
   });
   it("emails the report and the plans at once when asked, in the program's own words, to the address on file", async () => {
     const c = await answeredCall();
-    script = [line("I'll have it sent to the address your report went to. Sam Owner will call you about the contract. Goodbye.", "end_call", { send: "report", handoff_note: "Wants to talk about the contract." })];
+    script = [line("I'll have it sent to the address your report went to. Sam Owner will call you about the contract. Goodbye.", "end_call", { send: "report", handoff_note: "Wants to talk about the contract.", callback_ok: true })];
     const xml = await onTurn(c.token, { speech: "Email me the options, and have the owner call me about the contract. Bye." });
     expect(xml).toContain("<Hangup/>");
     expect(await db()`select 1 from owner_tasks where kind='escalation'`).toHaveLength(1);
     const [m] = await db()`select type::text, to_email, status::text, body_text from messages where type='requested_on_call'`;
     // fixed wording, nothing written by the model: it is not held for review
     expect(m).toMatchObject({ type: "requested_on_call", to_email: "info@testdental.example", status: "approved" });
-    expect((await call(c.id)).signals).toMatchObject({ sent: ["report"], choice: "talk_to_person" });
+    expect((await call(c.id)).signals).toMatchObject({ sent: ["report"], choice: "talk_to_person", callback: "requested" });
     const buy = `/buy/${(await db()<{ token: string }[]>`select token from reports limit 1`)[0].token}`;
     expect(m.body_text).toContain(`- Visibility: 200 CAD a month. We publish the answer pages, fix the listings and retest every month. https://intheanswer.test${buy}/visibility`);
     expect(m.body_text).toContain(`${buy}/growth`);
@@ -790,14 +796,16 @@ describe("the playbook on a call", () => {
     const c = await answeredCall();
     script = [
       line("Transformation starts at 900 dollars a month.", "continue", { stage: "offer", buying_signal: true }),
-      line("That one is quoted after a short review, so Sam Owner will call you to go through it.", "continue", { stage: "offer", handoff_note: "Wants a quote for Transformation: connect their booking system. Call Tuesday afternoon." }),
+      line("That one is quoted after a short review, so Sam Owner will call you to go through it.", "continue", { stage: "offer", handoff_note: "Wants a quote for Transformation: connect their booking system. Call Tuesday afternoon.", callback_ok: true }),
     ];
     const blocked = await onTurn(c.token, { speech: "What does the big plan cost?" });
     expect(blocked).not.toContain("900");
     const ok = await onTurn(c.token, { speech: "Okay, have someone call me Tuesday afternoon." });
     expect(ok).toContain("quoted after a short review");
     expect((await db()`select body from owner_tasks where kind='escalation'`)[0].body).toContain("Tuesday afternoon");
-    expect((await call(c.id)).signals).toMatchObject({ choice: "talk_to_person" });
+    expect((await call(c.id)).signals).toMatchObject({ choice: "talk_to_person", callback: "requested" });
+    // the caller's own request is what the call back rests on
+    expect(await db()`select caller, source, phone from call_consents where caller='person'`).toEqual([{ caller: "person", source: "call", phone: PHONE }]);
   });
 
   it("with someone who is not the owner or manager, records it and does not sell", async () => {
@@ -1131,5 +1139,178 @@ describe("a clinic phones us", () => {
     await onTurn(c.token, { speech: "Hi there." });
     expect(await onStatus({ sid: "CAin5" }, { status: "completed", durationSeconds: 40 })).toEqual({ status: "completed" });
     expect(await db()`select 1 from jobs where kind='review_call'`).toHaveLength(1);
+  });
+});
+
+// The rule of 29 November 2026: no call out without a stored request for that number, whoever dials.
+describe("nobody phones a clinic that did not ask", () => {
+  const ME = "owner@intheanswer.test";
+  const later = (minutes: number) => new Date(tue10.getTime() + minutes * 60e3);
+  beforeEach(goLive);
+
+  it("the dial function refuses a person's call with no stored request, and keeps the refusal", async () => {
+    const r = await clinicWithReport();
+    const res = await dialAsPerson({ consentId: null, phone: "705-555-0142", clinicId: r.clinicId, actorEmail: ME }, tue10);
+    expect(res.ok).toBe(false);
+    expect(res).toMatchObject({ reason: expect.stringMatching(/no stored request/) });
+    expect(await db()`select 1 from calls`).toHaveLength(0);
+    const refused = await db()`select placed_by, phone, clinic_id, actor, reason from call_refusals`;
+    expect(refused).toHaveLength(1);
+    expect(refused[0]).toMatchObject({ placed_by: "person", phone: PHONE, clinic_id: r.clinicId, actor: ME });
+    // the list for the portal names who and why, never the number
+    const [shown] = await listRefusals();
+    expect(shown).toMatchObject({ placed_by: "person", actor: ME });
+    expect(JSON.stringify(shown)).not.toContain("5550142");
+  });
+
+  it("a request for the assistant does not allow a person's call, and the other way round", async () => {
+    const a = await clinicWithReport();
+    await requestCall({ token: a.token, phone: "705-555-0142", agreed: true, ip: "1.1.1.1" }, tue10);
+    const [k] = await db()<{ id: string }[]>`select id from call_consents`;
+    expect(await dialAsPerson({ consentId: k.id, actorEmail: ME }, tue10)).toEqual({ ok: false, reason: "the request on record is for a call from the assistant, not from a person" });
+
+    const b = await clinicWithReport({ domain: "b.example", name: "B Dental" });
+    const id = await recordCallbackRequest({ clinicId: b.clinicId, phone: "705-555-0143", source: "email_reply", wording: "Asked in a reply to be phoned by a person.", recordedBy: ME }, tue10);
+    const [c] = await db()<{ id: string }[]>`
+      insert into calls (token, direction, phone, clinic_id, consent_id) values (${randomToken(24)}, 'outbound', '+17055550143', ${b.clinicId}, ${id}) returning id`;
+    await placeCall(c.id, log, tue10);
+    expect((await call(c.id)).last_error).toBe("the request on record is for a call from a person, not from the assistant");
+    expect(placed).toHaveLength(0);
+    expect(await db()`select 1 from call_refusals`).toHaveLength(2);
+  });
+
+  it("refuses a person's call on a stale request and to a number on the do-not-call list", async () => {
+    const r = await clinicWithReport();
+    const id = await recordCallbackRequest({ clinicId: r.clinicId, phone: "705-555-0142", source: "phone_request", wording: "Asked on the phone for a call back.", recordedBy: ME }, tue10);
+    expect(await dialAsPerson({ consentId: id, actorEmail: ME }, new Date(tue10.getTime() + 15 * 86400e3))).toEqual({ ok: false, reason: "the request to be called is more than 14 days old" });
+    await suppressPhone(PHONE, "asked not to be called", "owner");
+    const res = await dialAsPerson({ consentId: id, actorEmail: ME }, tue10);
+    expect(res).toMatchObject({ ok: false, reason: expect.stringMatching(/do-not-call list/) });
+    expect(await db()`select 1 from calls`).toHaveLength(0);
+    expect(await db()`select 1 from call_refusals`).toHaveLength(2);
+  });
+
+  it("refuses a person's call while the kill switch is on", async () => {
+    const r = await clinicWithReport();
+    const id = await recordCallbackRequest({ clinicId: r.clinicId, phone: "705-555-0142", source: "phone_request", wording: "Asked on the phone for a call back.", recordedBy: ME }, tue10);
+    await db()`update app_settings set kill_switch=true where id`;
+    expect(await dialAsPerson({ consentId: id, actorEmail: ME }, tue10)).toMatchObject({ ok: false, reason: expect.stringMatching(/kill switch/) });
+    expect(await db()`select 1 from calls`).toHaveLength(0);
+  });
+
+  it("lets a person call back on a stored request: the number comes only through the check, with the call brief", async () => {
+    const r = await clinicWithReport();
+    const id = (await recordCallbackRequest({ clinicId: r.clinicId, phone: "705-555-0142", contactName: "Dana", source: "phone_request", wording: "Asked on the phone for a call back.", note: "After 2 pm", recordedBy: ME }, tue10))!;
+    // asking twice does not make two requests
+    expect(await recordCallbackRequest({ clinicId: r.clinicId, phone: "705 555 0142", source: "phone_request", wording: "Again.", recordedBy: ME }, tue10)).toBe(id);
+    const [waiting] = await listCallbacks(tue10);
+    expect(waiting).toMatchObject({ consent_id: id, clinic_name: "Test Dental", contact_name: "Dana", attempts: 0, live: null });
+    expect(JSON.stringify(waiting)).not.toContain("5550142"); // no number before the check
+
+    const res = await dialAsPerson({ consentId: id, actorEmail: ME }, tue10);
+    expect(res).toMatchObject({ ok: true, phone: PHONE });
+    const callId = (res as { callId: string }).callId;
+    // a second click is the same call, not a second one
+    expect(await dialAsPerson({ consentId: id, actorEmail: ME }, later(1))).toMatchObject({ ok: true, callId });
+    expect(await db()`select placed_by, direction, status, actor, dry_run from calls`).toEqual([{ placed_by: "person", direction: "outbound", status: "in_progress", actor: ME, dry_run: false }]);
+    expect(placed).toHaveLength(0); // the provider dials nothing: the person does
+    expect(await callsStartedToday(tue10)).toBe(0); // and it does not use up the assistant's daily cap
+    const [live] = await listCallbacks(tue10);
+    expect(live.live).toMatchObject({ call_id: callId, phone: PHONE });
+    expect(live.live?.brief?.clinic?.name).toBe("Test Dental");
+    // housekeeping leaves a person's call alone: no provider will ever close it
+    await callHousekeeping(new Date(Date.now() + 3 * 3600e3));
+    expect((await call(callId)).status).toBe("in_progress");
+
+    expect(await finishPersonCall(callId, "spoke", "Booked a review for Tuesday.", later(10))).toBe(true);
+    expect(await call(callId)).toMatchObject({ status: "completed", outcome: "spoke", summary: "Booked a review for Tuesday.", duration_seconds: 600 });
+    expect(await listCallbacks(tue10)).toHaveLength(0);
+    expect(await dialAsPerson({ consentId: id, actorEmail: ME }, later(20))).toEqual({ ok: false, reason: "this call back has already been made" });
+  });
+
+  it("allows one more try after no answer, and 'asked not to be called' puts the number on the do-not-call list", async () => {
+    const r = await clinicWithReport();
+    const id = (await recordCallbackRequest({ clinicId: r.clinicId, phone: "705-555-0142", source: "in_person", wording: "Asked in person for a call back.", recordedBy: ME }, tue10))!;
+    const first = await dialAsPerson({ consentId: id, actorEmail: ME }, tue10);
+    await finishPersonCall((first as { callId: string }).callId, "no_answer", "", later(1));
+    expect(await listCallbacks(tue10)).toMatchObject([{ consent_id: id, attempts: 1, live: null }]);
+    const second = await dialAsPerson({ consentId: id, actorEmail: ME }, later(60));
+    expect(second.ok).toBe(true);
+    await finishPersonCall((second as { callId: string }).callId, "do_not_call", "", later(61));
+    expect((await isPhoneSuppressed(PHONE)).suppressed).toBe(true);
+    expect(await listCallbacks(tue10)).toHaveLength(0);
+    expect(await dialAsPerson({ consentId: id, actorEmail: ME }, later(90))).toMatchObject({ ok: false, reason: expect.stringMatching(/do-not-call list/) });
+  });
+
+  it("knows a promise of a call from a question about one", () => {
+    expect(promisesCall("Sam Owner will call you tomorrow.")).toBe(true);
+    expect(promisesCall("He'll give you a call this week.")).toBe(true);
+    expect(promisesCall("No problem. Sam can call you back.")).toBe(true);
+    expect(promisesCall("Would you like Sam Owner to call you back at this number?")).toBe(false);
+    expect(promisesCall("Understood. We won't call you again. Goodbye.")).toBe(false);
+    expect(promisesCall("Sam Owner will follow up with you by email.")).toBe(false);
+  });
+
+  it("on a call, says someone will phone only after the caller asked for it; before that it asks", async () => {
+    const c = await answeredCall();
+    script = [line("Sam Owner will call you tomorrow to go through it.", "continue", { handoff_note: "Unsure about the price; wants to talk it through." })];
+    const asks = await onTurn(c.token, { speech: "I'm not sure about the price." });
+    expect(asks).toContain("Would you like Sam Owner to call you back at this number?");
+    expect(asks).not.toContain("tomorrow");
+    expect(await db()`select 1 from call_consents where caller='person'`).toHaveLength(0);
+    // what reaches the owner carries no number to dial
+    const [task] = await db()`select body from owner_tasks where kind='escalation'`;
+    expect(task.body).not.toMatch(/555/);
+    expect(task.body).toContain("a number that did not ask is not phoned");
+    const [mail] = await db()`select body_text from messages where type='owner_alert'`;
+    expect(mail.body_text).not.toMatch(/555/);
+
+    script = [line("Great. Sam Owner will call you back at this number.", "continue", { callback_ok: true })];
+    const yes = await onTurn(c.token, { speech: "Yes please." });
+    expect(yes).toContain("Sam Owner will call you back at this number.");
+    expect(await db()`select caller, source, phone, call_id, clinic_id from call_consents where caller='person'`).toEqual([{ caller: "person", source: "call", phone: PHONE, call_id: c.id, clinic_id: c.clinicId }]);
+    expect((await call(c.id)).signals).toMatchObject({ callback: "requested" });
+    expect(await db()`select 1 from messages where type='owner_alert' and subject like 'Call back asked for%'`).toHaveLength(1);
+    expect(await listCallbacks()).toMatchObject([{ source: "call", clinic_name: "Test Dental", live: null }]);
+  });
+
+  it("does not take a call back while the caller is asking not to be called", async () => {
+    const c = await answeredCall();
+    script = [line("Understood. We won't call this number again. Goodbye.", "do_not_call", { callback_ok: true })];
+    await onTurn(c.token, { speech: "Please take me off your list." });
+    expect(await db()`select 1 from call_consents where caller='person'`).toHaveLength(0);
+  });
+
+  it("tells the model the rule: ask for the call back, never announce one", async () => {
+    const b = await briefForClinic((await clinicWithReport()).clinicId);
+    const prompt = systemPrompt(b!, "inbound", "They phoned us.");
+    expect(prompt).toContain("We phone a clinic only when someone there has asked for that call");
+    expect(prompt).toContain("Would you like Sam Owner to call you back at this number?");
+    // the old instruction, which announced a call nobody had asked for, is gone
+    expect(prompt).not.toContain("write a handoff_note and tell them Sam Owner will call");
+    expect(prompt).not.toContain("so Sam Owner calls them");
+  });
+
+  it("stores the number left on the quote page as the request for that call, and keeps it out of the task", async () => {
+    const r = await clinicWithReport();
+    expect(await requestQuote(r.token, { phone: "(705) 555-0142", bestTime: "after 2 pm", note: "Connect our booking system" })).toEqual({ ok: true });
+    expect(await db()`select caller, source, phone, clinic_id, recorded_by from call_consents`).toEqual([{ caller: "person", source: "quote_form", phone: PHONE, clinic_id: r.clinicId, recorded_by: "clinic" }]);
+    const [task] = await db()`select body from owner_tasks where kind='quote_request'`;
+    expect(task.body).not.toMatch(/555/);
+    expect(task.body).toContain("/portal/calls#callbacks-h");
+    // a number we cannot read is no request: the task says to write
+    const other = await clinicWithReport({ domain: "c.example", name: "C Dental" });
+    await requestQuote(other.token, { phone: "ext 12" });
+    expect(await db()`select 1 from call_consents`).toHaveLength(1);
+    expect((await db()`select body from owner_tasks where kind='quote_request' and clinic_id=${other.clinicId}`)[0].body).toContain("no call back is on record");
+  });
+
+  it("lets the owner record that a clinic asked for a person, without queuing the assistant", async () => {
+    const r = await clinicWithReport();
+    const res = await scheduleOwnerCall({ clinicId: r.clinicId, phone: "705-555-0142", source: "email_reply", note: "Reply of 12 November: please phone me yourself", actorEmail: ME, caller: "person" }, tue10);
+    expect(res).toEqual({ ok: true, message: "Call back to 705-555-0142 recorded. Start it from the Calls page." });
+    expect(await db()`select 1 from calls`).toHaveLength(0);
+    expect(await db()`select 1 from jobs where kind='place_call'`).toHaveLength(0);
+    expect(await db()`select caller, source, note from call_consents`).toEqual([{ caller: "person", source: "email_reply", note: "Reply of 12 November: please phone me yourself" }]);
   });
 });

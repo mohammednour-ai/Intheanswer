@@ -277,7 +277,10 @@ describe("checkout", () => {
     const tasks = await sql`select kind, clinic_id, title, body, status from owner_tasks`;
     expect(tasks).toHaveLength(1);
     expect(tasks[0]).toMatchObject({ kind: "quote_request", clinic_id: clinicId, status: "open", title: "Quote request: Maple Grove Dental (Transformation)" });
-    expect(tasks[0].body).toContain("Phone: 705-555-0142");
+    // the number is kept as the clinic's request for the call, not written into the task: the call back starts on the Calls page
+    expect(tasks[0].body).not.toContain("705-555-0142");
+    expect(tasks[0].body).toContain("Start the call back from the Calls page");
+    expect(await sql`select caller, source, phone from call_consents`).toEqual([{ caller: "person", source: "quote_form", phone: "+17055550142" }]);
     expect(tasks[0].body).toContain("What they wrote: Connect our booking system");
     // asking again while the request is open adds nothing
     expect(await requestQuote(TOKEN, { phone: "705-555-0142" })).toEqual({ ok: true });

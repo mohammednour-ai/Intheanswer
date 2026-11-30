@@ -3,6 +3,7 @@ import { env } from "../env";
 import { localDate } from "../time";
 import { queueOwnerMail } from "../sending/outbox";
 import { REPORT_CREDIT, TIERS, cad, firstPaymentCents } from "../offer";
+import { recordCallbackRequest } from "../calls/callbacks";
 import {
   checkoutState, isPlan, minTermText, orderKind, stripeClient, PRICE_CURRENCY,
   type CheckoutSessionParams, type Plan, type StripeLike,
@@ -220,10 +221,17 @@ export type QuoteResult = { ok: true } | { ok: false; reason: "not_found" | "bus
 
 const MAX_QUOTE_REQUESTS_PER_DAY = 3;
 
+/** What is kept as the clinic's request for the call: what the quote page asked and said. */
+const QUOTE_CALL_WORDING =
+  'On the quote page its report links to, the clinic entered this number under "Phone number to call" and sent the form. The page said that a person calls about the quote.';
+
 /**
  * A clinic asks for a quote (the Transformation plan, which is never bought
  * online). No payment and no Stripe: the owner gets a task and an alert, and
- * calls the clinic. One open request per clinic; asking again adds nothing.
+ * calls the clinic back. The number the clinic left is stored as its request
+ * for that call (a clinic is phoned only when it asked), and the call back is
+ * started from the Calls page. One open request per clinic; asking again adds
+ * nothing.
  */
 export async function requestQuote(token: string, input: { phone?: string; bestTime?: string; note?: string }): Promise<QuoteResult> {
   const target = await resolveBuyToken(token);
@@ -234,9 +242,18 @@ export async function requestQuote(token: string, input: { phone?: string; bestT
   if (recent.n >= MAX_QUOTE_REQUESTS_PER_DAY) return { ok: false, reason: "busy" };
   const clean = (v: string | undefined, max: number) => (v ?? "").replace(/\p{Cc}/gu, " ").replace(/\s+/g, " ").trim().slice(0, max);
   const phone = clean(input.phone, 40), bestTime = clean(input.bestTime, 120), note = clean(input.note, 600);
+  const stored = phone
+    ? await recordCallbackRequest({
+        clinicId: target.clinicId, phone, source: "quote_form", recordedBy: "clinic",
+        note: [bestTime ? `Best time: ${bestTime}` : "", note].filter(Boolean).join(" · ") || null,
+        wording: QUOTE_CALL_WORDING,
+      })
+    : null;
   const body = [
     `${target.clinicName} asked for a quote for ${TIERS.transformation.inSentence} on the page its report links to.`,
-    phone ? `Phone: ${phone}` : "No phone number given.",
+    stored ? `They left a number and asked to be called. Start the call back from the Calls page: ${env().APP_URL}/portal/calls#callbacks-h`
+      : phone ? `What they typed as a phone number could not be read as a Canadian number ("${phone}"), so no call back is on record. Write to them to confirm it.`
+      : "No phone number given. Write to them.",
     bestTime ? `Best time: ${bestTime}` : "",
     note ? `What they wrote: ${note}` : "",
     target.email ? `Email on file: ${target.email}` : "",

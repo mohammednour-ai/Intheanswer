@@ -128,7 +128,7 @@ export default async function ClinicView(props: PageProps<"/portal/clinic/[id]">
       </nav>
       {body}
       <section className="card stack" aria-labelledby="phone-h">
-        <h2 id="phone-h" style={{ fontSize: "1.1rem", margin: 0 }}>Phone call from the assistant</h2>
+        <h2 id="phone-h" style={{ fontSize: "1.1rem", margin: 0 }}>Phone calls</h2>
         {callMsg ? <p className="pill pill-blue" role="status">{callMsg}</p> : null}
         {recentCalls.length ? (
           <ul className="small" style={{ margin: 0, paddingLeft: 18 }}>
@@ -143,11 +143,18 @@ export default async function ClinicView(props: PageProps<"/portal/clinic/[id]">
         <details>
           <summary style={{ cursor: "pointer", fontWeight: 600, minHeight: 44, display: "flex", alignItems: "center" }}>This clinic asked to be called</summary>
           <p className="small muted">
-            Only for a clinic that asked for a call: the assistant never calls a clinic that did not. What you enter here is kept as the
-            record of that request.
+            Only for a clinic that asked for a call. Nobody phones a clinic that did not ask: not the assistant, not you, not anyone working
+            for you. What you enter here is kept as the record of that request, and the call is refused without it.
           </p>
           <form action={scheduleCallAction.bind(null, id)} className="stack">
             <div className="row">
+              <div>
+                <label htmlFor="call-who">Who they asked to hear from</label>
+                <select id="call-who" name="who" required defaultValue="agent">
+                  <option value="agent">The assistant: the call is queued</option>
+                  <option value="person">A person: you start the call back from the Calls page</option>
+                </select>
+              </div>
               <div><label htmlFor="call-phone">Number to call</label><input id="call-phone" name="phone" type="tel" required maxLength={24} /></div>
               <div><label htmlFor="call-name">Ask for (optional)</label><input id="call-name" name="name" type="text" maxLength={80} /></div>
               <div>
@@ -162,7 +169,7 @@ export default async function ClinicView(props: PageProps<"/portal/clinic/[id]">
               <label htmlFor="call-note">What they said, and when</label>
               <input id="call-note" name="note" type="text" required minLength={5} maxLength={500} placeholder="Reply of 12 November: please call after 2 pm" />
             </div>
-            <button className="btn btn-primary">Queue the call</button>
+            <button className="btn btn-primary">Record the request</button>
           </form>
         </details>
       </section>

@@ -246,8 +246,11 @@ export default async function SettingsPage(props: PageProps<"/portal/settings">)
         <p className="small muted">
           The assistant explains a clinic&apos;s report by phone and answers questions about the paid options. It only calls a number a
           clinic asked us to call (on its report page, or a request you record on the clinic&apos;s page), and it answers calls to our
-          number. There is no cold calling: a sales call with a synthesized voice needs the express consent of the person called (CRTC
-          Unsolicited Telecommunications Rules), also when a business is called.
+          number. There is no cold calling, by the assistant or by a person: nobody phones or faxes a clinic that did not ask. A sales call
+          with a synthesized voice needs the express consent of the person called (CRTC Unsolicited Telecommunications Rules), also when a
+          business is called, and Part III s. 28 of the same rules bars telemarketing to healthcare facilities, which may cover clinics.
+          Until a lawyer has reviewed that, every call out, yours included, needs a stored request for the number, and no setting turns
+          the check off.
         </p>
         <p>
           Calls are <strong>{s.calls_enabled ? "on" : "off"}</strong>.{" "}
