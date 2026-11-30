@@ -22,11 +22,11 @@ export const SAMPLE_REACHED: PatientJourney = {
   task: SAMPLE_TASK,
   ranOn: "2026-11-29",
   steps: [
-    { n: 1, url: "https://sample-dental.example/", caption: "Opened the clinic's home page.", screenshot: shot(1), atMs: 0, focus: { x: 0.62, y: 0.05, w: 0.18, h: 0.07 } },
-    { n: 2, url: "https://sample-dental.example/", caption: "Found a \"Book online\" button in the menu.", screenshot: shot(2), atMs: 6400, focus: { x: 0.79, y: 0.04, w: 0.15, h: 0.08 } },
-    { n: 3, url: "https://book.sample-provider.example/sample-dental", caption: "Followed it to the clinic's booking page.", screenshot: shot(3), atMs: 14100, focus: { x: 0.08, y: 0.3, w: 0.4, h: 0.12 } },
-    { n: 4, url: "https://book.sample-provider.example/sample-dental", caption: "Chose \"Emergency visit\" as the reason.", screenshot: shot(4), atMs: 23800, focus: { x: 0.08, y: 0.46, w: 0.4, h: 0.1 } },
-    { n: 5, url: "https://book.sample-provider.example/sample-dental", caption: "Saw Saturday morning times on the calendar. Stopped here, before choosing one.", screenshot: shot(5), atMs: 31500, focus: { x: 0.52, y: 0.28, w: 0.4, h: 0.5 } },
+    { n: 1, url: "https://sample-dental.example/", caption: "Opened the clinic's home page.", screenshot: shot(1), atMs: 0 },
+    { n: 2, url: "https://sample-dental.example/", caption: "Found a \"Book online\" button in the menu.", screenshot: shot(2), atMs: 6400, focus: { x: 0.848, y: 0.018, w: 0.114, h: 0.068 } },
+    { n: 3, url: "https://book.sample-provider.example/sample-dental", caption: "Followed it to the clinic's booking page.", screenshot: shot(3), atMs: 14100, focus: { x: 0.038, y: 0.208, w: 0.418, h: 0.394 } },
+    { n: 4, url: "https://book.sample-provider.example/sample-dental", caption: "Chose \"Emergency visit\" as the reason.", screenshot: shot(4), atMs: 23800, focus: { x: 0.038, y: 0.408, w: 0.418, h: 0.097 } },
+    { n: 5, url: "https://book.sample-provider.example/sample-dental", caption: "Saw Saturday morning times on the calendar. Stopped here, before choosing one.", screenshot: shot(5), atMs: 31500, focus: { x: 0.672, y: 0.27, w: 0.094, h: 0.272 } },
   ],
   outcome: "booking_step",
   blockers: [

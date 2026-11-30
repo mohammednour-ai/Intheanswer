@@ -8,8 +8,9 @@ import s from "./buy.module.css";
  * Plain frame for the checkout and intake pages: the brand, the content, who we are.
  * No site navigation, so nothing pulls a buyer away mid-checkout. `wide` is the two-column
  * checkout; everything else (other checkout states, intake) reads in one narrow column.
+ * `after` is a full-width band under the content (the plans on a clip page), outside the column.
  */
-export function Shell({ children, wide = false }: { children: React.ReactNode; wide?: boolean }) {
+export function Shell({ children, wide = false, after }: { children: React.ReactNode; wide?: boolean; after?: React.ReactNode }) {
   const o = ownerDetails();
   return (
     <>
@@ -23,6 +24,7 @@ export function Shell({ children, wide = false }: { children: React.ReactNode; w
       </header>
       <main className={s.main}>
         <div className={`${site.container} ${s.content}${wide ? "" : ` ${s.narrow}`}`}>{children}</div>
+        {after}
       </main>
       <footer className={s.footer}>
         <div className={`${site.container} ${s.footIn}`}>

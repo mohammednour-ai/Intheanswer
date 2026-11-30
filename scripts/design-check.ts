@@ -21,7 +21,7 @@ const ROOT = path.resolve(__dirname, "..");
 const APP = path.join(ROOT, "src", "app");
 const GLOBALS = path.join(APP, "globals.css");
 /** Pages a clinic sees. The owner's portal is exempt from the inline-style rule for now. */
-const PUBLIC_DIRS = ["(site)", "buy", "call", "intake", "approve"].map((d) => path.join(APP, d) + path.sep);
+const PUBLIC_DIRS = ["(site)", "buy", "call", "intake", "approve", "c", "clip"].map((d) => path.join(APP, d) + path.sep);
 
 type Finding = { file: string; line: number; message: string };
 const findings: Finding[] = [];
