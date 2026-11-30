@@ -17,6 +17,8 @@ import { Snapshot } from "./Snapshot";
 import { ClosingBand } from "./ClosingBand";
 import { Banner } from "./Banner";
 import { TESTED } from "./tested";
+import { PATIENT_TESTED } from "./patientTested";
+import { PatientTestBand } from "./PatientTestBand";
 import site from "./site.module.css";
 import h from "./home.module.css";
 import bannerRoom from "./images/banner-treatment-room.jpg";
@@ -210,6 +212,9 @@ export default async function Home() {
           </div>
         </div>
       </section>
+
+      {/* ---------- can AI book you? (nothing until there is a real count) ---------- */}
+      <PatientTestBand tested={PATIENT_TESTED} />
 
       {/* ---------- the free report, in its parts ---------- */}
       <section className={`${site.band} ${site.bandSoft} ${h.reset}`} aria-labelledby="report-h">

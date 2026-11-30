@@ -1,0 +1,19 @@
+/* "Can AI book you?": the AI Patient Test band on the home page (PatientTestBand.tsx). */
+.wrap { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--fluid-l) var(--gap-cols); }
+.main { flex: 5 1 420px; min-width: 0; display: flex; flex-direction: column; gap: var(--space-5); }
+.side { flex: 4 1 320px; min-width: 0; display: flex; flex-direction: column; gap: var(--space-4); }
+.title { margin: 0; display: flex; flex-direction: column; gap: var(--space-3); }
+.figure { font-family: var(--font-head); font-weight: 700; font-size: var(--text-figure-xl); line-height: 1; letter-spacing: -.03em; color: var(--blue); }
+.of { color: var(--ink); font-size: .5em; letter-spacing: -.01em; }
+
+.rows { list-style: none; margin: 0; padding: 0; border-top: 2px solid var(--ink); display: flex; flex-direction: column; }
+.rows li { padding: var(--space-3) 0; border-bottom: 1px solid var(--line-strong); display: flex; flex-direction: column; gap: var(--space-2); }
+.rowTop { display: flex; align-items: center; gap: var(--space-3); }
+.rowTop svg { display: block; flex: 0 0 auto; }
+.word { flex: 1; min-width: 0; font-weight: 600; }
+.n { font-family: var(--font-head); font-size: var(--text-h3); }
+.track { display: block; height: 8px; border-radius: var(--radius-xs); background: var(--line); overflow: hidden; }
+.bar { display: block; height: 100%; background: var(--blue); }
+.fine { margin: 0; font-size: var(--text-xs); color: var(--muted); text-wrap: pretty; }
+.link { color: var(--ink); font-weight: 600; text-underline-offset: 3px; }
+.link:hover { color: var(--blue); }

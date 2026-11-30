@@ -7,7 +7,8 @@ import site from "../../(site)/site.module.css";
 import { Shell } from "../../buy/Shell";
 import type { PatientJourney } from "@/lib/patientTest/journey";
 import { CLIP_BLOCKERS } from "@/lib/patientTest/journey";
-import { SAMPLE_NO_WAY, SAMPLE_REACHED } from "@/lib/patientTest/fixtures";
+import { SAMPLE_NO_WAY, SAMPLE_REACHED, SAMPLE_REACHED_BEFORE } from "@/lib/patientTest/fixtures";
+import { BeforeAfter } from "./BeforeAfter";
 import { outcomeMarkSvg } from "@/lib/patientTest/marks";
 import { LINE_QUESTION, OUTCOME_WORDS, VISIBILITY_QUESTION, disclaimer, longDate } from "@/lib/patientTest/words";
 import { ClipPlayer, type PlayerStep } from "./ClipPlayer";
@@ -38,9 +39,9 @@ const SAMPLE_SHOTS: Record<string, string> = Object.fromEntries(
  * loadClip(code) in src/lib/patientTest/clip.ts (the build session's), which checks access and logs
  * the view. Until that exists, every other code is not found.
  */
-async function clipFor(code: string): Promise<{ journey: PatientJourney; contactHtml: string } | null> {
+async function clipFor(code: string): Promise<{ journey: PatientJourney; previous?: PatientJourney; contactHtml: string } | null> {
   const sample = SAMPLES[code];
-  if (sample) return { journey: sample, contactHtml: "" };
+  if (sample) return { journey: sample, previous: code === SAMPLE_REACHED.code ? SAMPLE_REACHED_BEFORE : undefined, contactHtml: "" };
   return null;
 }
 
@@ -129,6 +130,8 @@ export default async function ClipPage(props: PageProps<"/c/[code]">) {
           )}
         </div>
       </section>
+
+      {clip.previous && <BeforeAfter before={clip.previous} after={j} />}
 
       {j.blockers.length > 0 && (
         <section className={c.section} aria-labelledby="blockers-h">

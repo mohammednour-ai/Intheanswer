@@ -41,6 +41,20 @@ export const SAMPLE_REACHED: PatientJourney = {
   sample: true,
 };
 
+/** The same invented clinic one month earlier, before its booking link was added to the menu: the "before" of a re-test. */
+export const SAMPLE_REACHED_BEFORE: PatientJourney = {
+  ...SAMPLE_REACHED,
+  code: "sample-before",
+  ranOn: "2026-10-29",
+  steps: [
+    { n: 1, url: "https://sample-dental.example/", caption: "Opened the clinic's home page.", screenshot: shot(1), atMs: 0 },
+    { n: 2, url: "https://sample-dental.example/contact", caption: "Opened the Contact page: a phone number, no booking link.", screenshot: shot(7), atMs: 11800 },
+  ],
+  outcome: "phone_only",
+  blockers: [{ text: "The only way to book is by phone.", stepN: 2, evidence: "The Contact page says \"Call us to book\" and shows a phone number." }],
+  facts: { newPatients: { value: "Accepting new patients", stepN: 1 } },
+};
+
 /** An invented clinic where the agent found no way to book. */
 export const SAMPLE_NO_WAY: PatientJourney = {
   code: "sample-2",
