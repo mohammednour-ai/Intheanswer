@@ -4,6 +4,7 @@ import { db } from "../db";
 import { env } from "../env";
 import { sha256 } from "../tokens";
 import { withRecording } from "./recorder";
+import { isOptedOut } from "./optout";
 
 /**
  * Polite fetcher for clinic websites.
@@ -13,6 +14,7 @@ import { withRecording } from "./recorder";
  * - caps body size
  * - follows redirects itself, one hop at a time, and checks that every hop is
  *   a public http(s) address before requesting it
+ * - never reads a site that asked our crawler to stay away (crawler_optouts)
  */
 export const USER_AGENT = "InTheAnswerBot/1.0 (+https://intheanswer.ca/bot)";
 export const BOT_TOKEN = "InTheAnswerBot";
@@ -194,6 +196,10 @@ export async function robotsAllows(url: string, agent = BOT_TOKEN): Promise<bool
 export async function fetchPage(url: string, opts: { useCache?: boolean } = {}): Promise<FetchedPage> {
   const sql = db();
   const useCache = opts.useCache ?? true;
+  // A site that opted out is not read at all: not requested, and not served from an older copy either.
+  if (await isOptedOut(url)) {
+    return { url, finalUrl: url, finalUrlKnown: false, status: 0, contentType: "", body: "", fromCache: false, robotsAllowed: false, error: "the site opted out of our crawler" };
+  }
   if (useCache) {
     const [c] = await sql<{ body: string; http_status: number; content_type: string; robots_allowed: boolean; error: string | null; final_url: string | null }[]>`
       select body, http_status, content_type, robots_allowed, error, final_url from page_cache
@@ -266,6 +272,7 @@ export async function probeUrl(url: string): Promise<{ status: number; reason?: 
     } catch {
       return { status: 0, reason: "address is not public" };
     }
+    if (await isOptedOut(url)) return { status: 0, reason: "the site opted out of our crawler" };
     try {
       if (!(await robotsAllows(url))) return { status: 0, reason: "disallowed by robots.txt" };
     } catch {

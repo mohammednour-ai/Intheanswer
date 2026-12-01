@@ -19,6 +19,7 @@ export const CLAUDE_JOBS = new Set([
   "site_test",
   "propose_pages",
   "review_call",
+  "patient_test_run",
 ]);
 
 /** Jobs that are part of the outreach pipeline and stop on the kill switch. */
@@ -60,7 +61,7 @@ export async function runWorkerOnce(opts: { limit?: number; kinds?: string[]; ex
 }
 
 /** Jobs that can take minutes (a browser, a 40-page crawl). */
-export const HEAVY_JOBS = new Set(["site_test", "test_city", "audit_clinic", "monthly_retest", "purchase_retest", "build_full_report"]);
+export const HEAVY_JOBS = new Set(["site_test", "test_city", "audit_clinic", "monthly_retest", "purchase_retest", "build_full_report", "patient_test_run"]);
 
 /**
  * Run jobs one at a time until the time budget is used. A heavy job is only
