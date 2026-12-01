@@ -160,7 +160,7 @@ export default async function CallsPage(props: PageProps<"/portal/calls">) {
             const sig = c.signals as {
               handoff?: string[]; email_links?: string; do_not_call?: boolean; do_not_contact?: boolean; guard_blocks?: number; identified_by?: string;
               stage?: string; pains?: string[]; plan?: string; choice?: string; sent?: string[]; summary_wanted?: boolean; follow_up_ok?: boolean;
-              not_decision_maker?: boolean; playbook_blocks?: number;
+              not_decision_maker?: boolean; playbook_blocks?: number; numbers_cut?: number; callback?: string;
             };
             const went = [
               sig.stage ? `Reached: ${STAGE[sig.stage] ?? sig.stage}` : "",
@@ -190,7 +190,7 @@ export default async function CallsPage(props: PageProps<"/portal/calls">) {
                 {c.summary ? <p style={{ margin: 0 }}>{c.summary}</p> : null}
                 {c.last_error && c.status !== "completed" ? <p className="small muted" style={{ margin: 0 }}>{c.last_error}</p> : null}
                 {went.length ? <p className="small" style={{ margin: 0 }}>{went.join(" · ")}</p> : null}
-                {(sig.handoff?.length || sig.email_links || sig.do_not_call || sig.do_not_contact || sig.identified_by === "name" || sig.sent?.length || sig.summary_wanted || sig.follow_up_ok || sig.not_decision_maker || sig.playbook_blocks) ? (
+                {(sig.handoff?.length || sig.email_links || sig.do_not_call || sig.do_not_contact || sig.identified_by === "name" || sig.sent?.length || sig.summary_wanted || sig.follow_up_ok || sig.not_decision_maker || sig.playbook_blocks || sig.numbers_cut || sig.callback) ? (
                   <ul className="small" style={{ margin: 0, paddingLeft: 18 }}>
                     {sig.identified_by === "name" ? <li>The caller gave this clinic&apos;s name and confirmed it. That is their word only: no report code, and not a number we know.</li> : null}
                     {sig.not_decision_maker ? <li>The person on the call was not the owner or the manager: nothing was offered.</li> : null}
@@ -198,6 +198,9 @@ export default async function CallsPage(props: PageProps<"/portal/calls">) {
                     {(sig.sent ?? []).map((x) => <li key={x}>Emailed at their request, in fixed wording: {x.startsWith("checkout:") ? `the checkout link for ${planName(x.slice(9))}` : "the report and the plans"}.</li>)}
                     {sig.summary_wanted ? <li>A summary of the call was promised: it is written after the call and waits in the <Link href="/portal">queue</Link> for you.</li> : null}
                     {sig.follow_up_ok ? <li>Agreed to one follow-up email, three business days after the call. It waits in the queue for you.</li> : null}
+                    {sig.callback === "requested" ? <li>Asked for a call back from a person: it is under &ldquo;Call backs you were asked for&rdquo; above.</li> : null}
+                    {sig.callback === "no_number" ? <li>Asked for a call back, but the number they phoned from is not known. They were given your number and email.</li> : null}
+                    {sig.numbers_cut ? <li>{sig.numbers_cut} sentence(s) in which the assistant put a number or a result in its own words were cut before they were spoken. Numbers are said only as fixed lines written from the stored report.</li> : null}
                     {sig.playbook_blocks ? <li>{sig.playbook_blocks} line(s) were stopped for going off the playbook (a service the caller had not asked about, or a second offer). The call went on.</li> : null}
                     {sig.email_links === "queued" ? <li>Asked for the links by email: a draft is in the <Link href="/portal">queue</Link>.</li> : null}
                     {sig.email_links === "no_address" ? <li>Asked for the links by email, but no address is on file.</li> : null}

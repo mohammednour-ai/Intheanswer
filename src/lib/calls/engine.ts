@@ -17,7 +17,8 @@ import { priceNote } from "../env";
 import { BUYING_LINES, PAINS, checkPlaybook, iceBreaker, linkSent, readBack, stageRank, type Pain, type PlaybookFlag, type Stage } from "./playbook";
 import { briefForClinic, generalBrief, linkRecipient, type CallBrief } from "./brief";
 import { claudeBrain, claudeReviewer, numberAnswer, type Action, type Brain, type Reviewer, type TranscriptLine } from "./agent";
-import { FALLBACK_LINE, checkSpoken, hearsOptOut, type SpokenFlag } from "./guard";
+import { FALLBACK_LINE, checkSpoken, hearsOptOut, type SpokenCheck, type SpokenFlag } from "./guard";
+import { MAX_FIXED_PER_TURN, ownWords } from "./fixedLines";
 import { displayPhone, lastTen, normalizeCanadianPhone, speakablePhone, spokenCode } from "./phone";
 import { MAX_ATTEMPTS, callsReady, checkCall, logRefusal, stopAllContact, suppressPhone } from "./rules";
 import { promisesCall, recordCallbackRequest } from "./callbacks";
@@ -64,6 +65,8 @@ interface CallState {
   pendingCheckout?: OnlineTier | null; // the plan just read back, waiting for the caller's yes
   offTrack?: number;          // lines the playbook check replaced
   unclear?: number;           // turns in a row where the caller could not be made out
+  /** Keys of the fixed lines already spoken on this call. */
+  fixedSaid?: string[];
   /** Real-time voice: what the caller had heard of the last line when they cut in (told to the model once). */
   cutIn?: string | null;
   /** Real-time voice: the live connection failed and the call carried on over the HTTP path. */
@@ -91,6 +94,8 @@ interface Signals {
   /** The caller asked for a person to call back: "requested" once that request is stored, "no_number" when the number they are on is not known. */
   callback?: "requested" | "no_number";
   playbook_blocks?: number;
+  /** Sentences of the model's own that stated a number or a result and were cut before they were spoken. */
+  numbers_cut?: number;
 }
 
 interface CallRow {
@@ -479,6 +484,8 @@ export const LINES = {
   clinicMissing: "I couldn't find a report under that name. Could you say the clinic's name once more, and the city it's in? Or key in the six digit code from the report.",
   clinicGiveUp: (owner: string) => `I'm sorry, I still can't find it. I can tell you how the service works, or have ${owner} follow up with you. Which would you like?`,
   wrongNumber: "Sorry to have troubled you. We won't call this number again. Goodbye.",
+  /** Said when all the model wrote was a number in its own words: the caller picks, and the fixed line says it. */
+  exactly: "Let me give you that exactly as it's written. Which would you like: your result, what we found on your website, or the prices?",
 };
 
 /** How many names may match nothing before the agent stops asking and offers the owner instead. */
@@ -709,22 +716,48 @@ export async function takeTurn(token: string, input: TurnInput): Promise<TurnOut
     }
   }
 
+  // Every number is the system's to say. The fixed lines the model asked for by key are spoken word for
+  // word, in front of its own words; a sentence of its own that states a number or a result is cut.
+  // (A brief stored before fixed lines existed has none: such a call runs as it always did.)
+  const fixedByKey = new Map((c.brief.fixed ?? []).map((f) => [f.key, f.say]));
+  const useFixed = fixedByKey.size > 0;
+  let keys = useFixed && !leaving ? [...new Set(turn.lines ?? [])].filter((k) => fixedByKey.has(k)).slice(0, MAX_FIXED_PER_TURN) : [];
+  const own = useFixed ? ownWords(turn.say) : { kept: turn.say, dropped: [] as string[], about: { result: false, money: false } };
+  const numberFlags: SpokenFlag[] = own.dropped.length
+    ? [{ code: "number_in_own_words", message: "a number or a result is said only as a fixed line: the assistant's own sentence was cut" }]
+    : [];
+  // It tried to give the result in its own words and asked for no line: the headline is said as written, once.
+  if (own.dropped.length && !keys.length && !leaving && own.about.result && fixedByKey.has("headline") && !(c.state.fixedSaid ?? []).includes("headline")) keys = ["headline"];
+  let fixedPart = keys.map((k) => fixedByKey.get(k)!).join(" ");
+
   // Nothing reaches the caller's ear unchecked: first the wording rules every email obeys, then the playbook.
-  let checked = checkSpoken(turn.say, c.brief);
+  const nothingOfItsOwn = !own.kept.trim();
+  let checked: SpokenCheck =
+    !nothingOfItsOwn ? checkSpoken(own.kept, c.brief)
+    : fixedPart ? { ok: true, text: "", flags: [] }                                   // the fixed lines say it all
+    : own.dropped.length ? { ok: true, text: LINES.exactly, flags: [] }                // its whole line was a number: ask what they want, exactly
+    : checkSpoken(turn.say, c.brief);                                                  // nothing at all: the usual fallback
+  // A sentence that was cut for its number is not spoken, but what else it said still counts: a promise
+  // or a superlative in it is a wording fault like any other (two of those end the call).
+  const cutFaults = own.dropped.length ? checkSpoken(own.dropped.join(" "), c.brief).flags.filter((f) => f.code !== "price_not_published" && f.code !== "review_number") : [];
+  if (cutFaults.length) checked = { ok: false, text: FALLBACK_LINE, flags: [...cutFaults, ...(checked.ok ? [] : checked.flags)] };
+  const whole = () => [fixedPart, checked.text].filter(Boolean).join(" ");
   let playFlags: PlaybookFlag[] = [];
   if (checked.ok && c.brief.playbook) {
     const pb = c.brief.playbook;
-    const play = checkPlaybook(checked.text, {
-      pains, buyingSignal: !!c.state.buying, declined: !!c.state.declined, pillarsNamed: c.state.pillars ?? [], reassured: !!c.state.reassured,
-    }, pb.switches);
-    playFlags = play.flags;
+    const st = { pains, buyingSignal: !!c.state.buying, declined: !!c.state.declined, pillarsNamed: c.state.pillars ?? [], reassured: !!c.state.reassured };
+    const all = checkPlaybook(whole(), st, pb.switches);
+    // "support, warranty and security only in the published words" is about the model's wording: a fixed line is the published wording
+    const mine = fixedPart ? checkPlaybook(checked.text, st, pb.switches) : all;
+    playFlags = [...all.flags.filter((f) => f.code !== "promise_wording"), ...mine.flags.filter((f) => f.code === "promise_wording")];
     if (!playFlags.length) {
-      c.state.pillars = [...new Set([...(c.state.pillars ?? []), ...play.pillars])];
-      if (pb.reassurance && checked.text.includes(pb.reassurance)) c.state.reassured = true;
+      c.state.pillars = [...new Set([...(c.state.pillars ?? []), ...all.pillars])];
+      if (pb.reassurance && whole().includes(pb.reassurance)) c.state.reassured = true;
     } else if (playFlags.some((f) => f.code === "promise_wording" || f.code === "reassurance_twice")) {
       // a promise in other words than the published ones is a wording fault, like any other
       checked = { ok: false, text: FALLBACK_LINE, flags: playFlags };
       playFlags = [];
+      fixedPart = "";
     }
   }
   // "He'll call you" is said only once the caller has asked for that call and the request is stored.
@@ -734,12 +767,20 @@ export async function takeTurn(token: string, input: TurnInput): Promise<TurnOut
     askCallback = true;
     playFlags = [{ code: "callback_without_request", message: "a call back is promised only after the caller has asked for one" }];
   }
-  // a line that passed is the model's; a stopped one is replaced by a fixed line of ours
-  const extra = checked.ok && !playFlags.length ? { fromModel: true } : { blockedText: turn.say, flags: [...checked.flags, ...playFlags] };
+  // A line is the model's (and is read by the after-call review) when its own words are in it. One that was
+  // replaced by a line of ours is not. Either way, what the model wrote is kept beside it when any of it was stopped or cut.
+  const replaced = !checked.ok || playFlags.length > 0 || (nothingOfItsOwn && !fixedPart);
+  const extra = {
+    fromModel: !replaced,
+    ...(replaced || own.dropped.length ? { blockedText: turn.say, flags: [...checked.flags, ...playFlags, ...numberFlags] } : {}),
+  };
   if (!checked.ok) {
     c.state.blocked = (c.state.blocked ?? 0) + 1;
     c.signals.guard_blocks = c.state.blocked;
+    // its own words failed the wording check, but the fixed lines it asked for are ours: they are still said
+    if (fixedPart) checked = { ...checked, text: "" };
   }
+  if (own.dropped.length) c.signals.numbers_cut = (c.signals.numbers_cut ?? 0) + own.dropped.length;
   if (playFlags.length) {
     // off the playbook (a service nobody asked about, a second offer after a no): not a wording fault,
     // so the call goes on, back on the report
@@ -749,7 +790,10 @@ export async function takeTurn(token: string, input: TurnInput): Promise<TurnOut
       ? (c.signals.callback === "no_number" ? BUYING_LINES.callbackNoNumber(owner, speakablePhone(c.brief.contact.phone)) : BUYING_LINES.callbackAsk(owner))
       : playFlags.some((f) => f.code === "offer_after_no") ? BUYING_LINES.afterNo : BACK_TO_REPORT;
     checked = { ok: true, text: instead, flags: [] };
+    // a call back that was promised too early: the fixed lines stand, only the promise becomes the question
+    if (!askCallback) fixedPart = "";
   }
+  if (fixedPart) c.state.fixedSaid = [...new Set([...(c.state.fixedSaid ?? []), ...keys])];
   // "could you say that again" twice in a row: the model is told to offer email instead
   c.state.unclear = /\b(say (it|that) again|repeat that|didn'?t (quite )?catch|missed that)\b/i.test(checked.text) ? (c.state.unclear ?? 0) + 1 : 0;
 
@@ -757,22 +801,22 @@ export async function takeTurn(token: string, input: TurnInput): Promise<TurnOut
     case "do_not_contact":
       c.signals.do_not_contact = true;
       await stopAllContact(c.phone, c.clinic_id);
-      return say(checked.ok ? checked.text : LINES.noContact, "do_not_contact", extra);
+      return say(checked.ok && checked.text ? checked.text : LINES.noContact, "do_not_contact", extra);
     case "do_not_call":
       c.signals.do_not_call = true;
       await suppressPhone(c.phone, "asked on a call not to be called", "call", c.clinic_id);
-      return say(checked.ok ? checked.text : LINES.noCalls, "do_not_call", extra);
+      return say(checked.ok && checked.text ? checked.text : LINES.noCalls, "do_not_call", extra);
     case "wrong_number":
       c.signals.wrong_number = true;
       await suppressPhone(c.phone, "wrong number", "wrong_number", c.clinic_id);
-      return say(checked.ok ? checked.text : LINES.wrongNumber, "wrong_number", extra);
+      return say(checked.ok && checked.text ? checked.text : LINES.wrongNumber, "wrong_number", extra);
   }
   // Two lines stopped in one call: the model is off its brief, so a person takes over.
   if ((c.state.blocked ?? 0) >= 2) {
     await recordHandoff(c, "The phone assistant's wording was stopped twice by the spoken-word check, so it ended the call. Please read the transcript and follow up.");
     return say(LINES.trouble(owner), "end_call", { ...extra, fromModel: false });
   }
-  return say(checked.text, turn.action === "end_call" && !checked.ok ? "continue" : turn.action, extra);
+  return say(whole(), turn.action === "end_call" && !checked.ok ? "continue" : turn.action, extra);
 }
 
 // ---------------------------------------------------------------------------
