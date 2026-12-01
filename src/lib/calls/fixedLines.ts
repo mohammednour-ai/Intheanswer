@@ -57,9 +57,15 @@ const HOW_MANY = /\b(?:any|no|not|never|all|every|each|both|neither|most|some|se
 /** "No one can guarantee what an assistant will recommend": the honest disclaimer, not a result. */
 const DISCLAIMS = /\b(?:no one|nobody|can't|cannot|can not|couldn't|could not|unable to|not able to|do not|don't|won't|will not|never|impossible to)\b[^,;]*\b(?:promise|guarantee|say|predict|tell|know|be sure|be certain|control)\b/i;
 
+/** The booking test's result in other words: "an agent couldn't book on your site", "there is no way to book online". */
+const BOOKING_WORD = /\bbook(?:s|ed|ing|ings)?\b/i;
+const ABOUT_THE_SITE = /\b(?:site|website|web ?page|pages?|online|agent)\b/i;
+
 /** A sentence that says how a clinic did: a result word with a count, a "not" or an "any" beside it. */
 function saysResult(sentence: string): boolean {
-  return RESULT_WORD.test(sentence) && HOW_MANY.test(sentence) && !DISCLAIMS.test(sentence);
+  if (DISCLAIMS.test(sentence)) return false;
+  if (RESULT_WORD.test(sentence) && HOW_MANY.test(sentence)) return true;
+  return BOOKING_WORD.test(sentence) && ABOUT_THE_SITE.test(sentence) && HOW_MANY.test(sentence);
 }
 
 export interface OwnWords {
@@ -86,7 +92,7 @@ export function ownWords(text: string): OwnWords {
   return {
     kept: kept.join(" "),
     dropped,
-    about: { result: RESULT_WORD.test(all), money: /\b(?:dollars?|price[ds]?|cost[s]?|fee[s]?|a month|monthly|setup|cad)\b|\$/i.test(all) },
+    about: { result: RESULT_WORD.test(all) && !BOOKING_WORD.test(all), money: /\b(?:dollars?|price[ds]?|cost[s]?|fee[s]?|a month|monthly|setup|cad)\b|\$/i.test(all) },
   };
 }
 
@@ -213,6 +219,47 @@ export function answerFixed(answers: { key?: string; question: string; answer: s
     else plain.push({ question: a.question, answer: a.answer });
   });
   return { fixed, plain };
+}
+
+/**
+ * The AI Patient Test ("Can AI book you?") as the assistant says it: the outcome as one fact, with
+ * its date, in a sentence fixed for each of the five outcomes (owner's list of 30 November 2026).
+ * It is always "an AI browsing agent", never a product name, and never a word about lost patients
+ * or revenue. Every one ends with what the run was and was not.
+ */
+export interface PatientTestResult {
+  outcome: string;
+  /** The day of the run, written out ("November 30, 2026"). */
+  date: string;
+  /** Pages the agent opened. */
+  pages: number;
+}
+
+export const PATIENT_TEST_SPOKEN: Record<string, (r: PatientTestResult) => string> = {
+  booking_step: () => "It reached the booking step: the last step before a booking would be made. It picked no time and sent nothing.",
+  request_form: () => "It reached a request form, and went no further. It filled in nothing and sent nothing.",
+  needs_login: () => "It found that booking needs a login. It does not log in or create an account, so it stopped there.",
+  phone_or_contact: () => "It found a phone number or a contact form only: no way to book or to ask for a time online.",
+  no_way: (r) => `It found no way to book within ${r.pages} ${r.pages === 1 ? "page" : "pages"}.`,
+};
+
+const PATIENT_TEST_WAS = "That was one AI browsing agent, one task and one run. It is not a prediction of what any assistant will do.";
+
+/** The approved answer to "is AI booking real yet?". We never say that patients' agents are booking at Ontario clinics today. */
+export const BOOKING_TODAY_SPOKEN = "It has started in some markets and categories. For Canadian clinics it is early. This test shows where your site stands.";
+
+/** The patient-test lines for a clinic that has a result. An outcome we have no sentence for is not said at all. */
+export function patientTestFixed(r: PatientTestResult | null | undefined): FixedLine[] {
+  const what = r ? PATIENT_TEST_SPOKEN[r.outcome] : undefined;
+  if (!r || !what) return [];
+  return [
+    {
+      key: "patient_test",
+      when: "the result of the booking test on their website: one fact, with its date",
+      say: `On ${r.date} we gave one AI browsing agent one patient task on your website. ${what(r)} ${PATIENT_TEST_WAS}`,
+    },
+    { key: "booking_today", when: 'they ask "is AI booking real yet?" or whether patients book this way today', say: BOOKING_TODAY_SPOKEN },
+  ];
 }
 
 export function contactFixed(c: { ownerName: string; phone: string; email: string }): FixedLine {

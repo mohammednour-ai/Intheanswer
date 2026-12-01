@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { db, closeDb } from "@/lib/db";
-import { computePriority, weakWebsite, nextToSend, reorder, updateClinicPriority } from "@/lib/sending/priority";
+import { applyPatientTestToPriority, computePriority, weakWebsite, nextToSend, reorder, updateClinicPriority } from "@/lib/sending/priority";
 import { listMessages } from "@/lib/portal/queries";
 import { resetData, makeClinic, makeMessage } from "./helpers";
 
@@ -22,8 +22,21 @@ describe("send priority score", () => {
   });
   it("review lines are 'not available', not zero-by-fact, when no review numbers are stored", () => {
     const p = computePriority(base);
-    expect(p.lines.filter((l) => !l.available).map((l) => l.key)).toEqual(["strong_reviews_not_recommended", "weak_website", "few_reviews"]);
+    expect(p.lines.filter((l) => !l.available).map((l) => l.key)).toEqual(["strong_reviews_not_recommended", "weak_website", "few_reviews", "patient_test"]);
     expect(p.score).toBe(0);
+  });
+  // Owner's weights of 30 November 2026.
+  it("adds the AI Patient Test by outcome: no way +3, phone or contact form +2, login +1, the rest nothing", () => {
+    const points = (outcome: string | null) => computePriority({ ...base, patientTest: { outcome } }).lines.find((l) => l.key === "patient_test")!;
+    expect(points("no_way")).toMatchObject({ points: 3, max: 3, available: true, why: "Found no way to book" });
+    expect(points("phone_or_contact")).toMatchObject({ points: 2, why: "Phone or contact form only" });
+    expect(points("needs_login")).toMatchObject({ points: 1, why: "Booking needs a login" });
+    expect(points("request_form").points).toBe(0);
+    expect(points("booking_step").points).toBe(0);
+    // a run that could not be completed gives nothing, and says so
+    expect(points(null)).toMatchObject({ points: 0, available: false, why: expect.stringMatching(/inconclusive/) });
+    expect(computePriority(base).lines.find((l) => l.key === "patient_test")).toMatchObject({ points: 0, available: false, why: "no booking test yet" });
+    expect(computePriority({ ...base, site: [bad("booking_path")], patientTest: { outcome: "no_way" } }).score).toBe(6);
   });
   it("weak website: a patient-stopping failure, or three checks; lab-only speed does not count", () => {
     expect(weakWebsite([bad("mobile_layout"), pass("https")]).weak).toBe(true);
@@ -87,6 +100,27 @@ describe("send order", () => {
     const p = await updateClinicPriority(id, audit.id, 0, 6);
     expect(p.score).toBe(5); // weak site 3 + conflict 1 + email published on own site 1
     const [c] = await db()`select priority_score, jsonb_array_length(priority_breakdown) as n from clinics where id=${id}`;
-    expect(c).toEqual({ priority_score: 5, n: 5 });
+    expect(c).toEqual({ priority_score: 5, n: 6 });
+  });
+
+  it("counts the latest patient test on the clinic's real site, never one in test mode, and updates a scored clinic when a run finishes", async () => {
+    const id = await makeClinic({ domain: "testdental.example" });
+    const [audit] = await db()<{ id: string }[]>`insert into audits (clinic_id) values (${id}) returning id`;
+    const run = (mode: string, status: string, outcome: string | null, daysAgo: number) => db()`
+      insert into patient_test_runs (clinic_id, task_id, task_text, website, domain, mode, status, outcome, started_at, finished_at)
+      values (${id}, 'dental-toothache-saturday', 't', 'https://testdental.example', 'testdental.example', ${mode}, ${status}, ${outcome},
+              ${new Date(Date.now() - daysAgo * 86400e3)}, ${new Date(Date.now() - daysAgo * 86400e3)})`;
+    await run("test", "done", "no_way", 1);
+    expect((await updateClinicPriority(id, audit.id, 0, 6)).score).toBe(0); // a test-mode run is not about the clinic
+    await run("live", "done", "no_way", 40);
+    expect((await updateClinicPriority(id, audit.id, 0, 6)).score).toBe(3);
+    // a newer run that could not be completed: no points either way
+    await run("live", "inconclusive", null, 2);
+    expect(await applyPatientTestToPriority(id)).toEqual({ score: 0 });
+    await run("live", "done", "phone_or_contact", 0);
+    expect(await applyPatientTestToPriority(id)).toEqual({ score: 2 });
+    const [c] = await db()<{ priority_score: number; lines: { key: string; points: number }[] }[]>`select priority_score, priority_breakdown as lines from clinics where id=${id}`;
+    expect(c.priority_score).toBe(2);
+    expect(c.lines.filter((l) => l.key === "patient_test")).toHaveLength(1);
   });
 });

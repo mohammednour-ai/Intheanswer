@@ -11,7 +11,7 @@ import { normalizeCanadianPhone, spokenCode, speakablePhone } from "@/lib/calls/
 import { sayAndHangUp, sayAndListen } from "@/lib/calls/twiml";
 import { checkSpoken, hearsOptOut, FALLBACK_LINE } from "@/lib/calls/guard";
 import { agentBriefText, allowedAmounts, briefForClinic, briefText, generalBrief, offerLines } from "@/lib/calls/brief";
-import { hasNumber, ownWords } from "@/lib/calls/fixedLines";
+import { PATIENT_TEST_SPOKEN, hasNumber, ownWords, patientTestFixed } from "@/lib/calls/fixedLines";
 import { numberAnswer, reviewTranscript, systemPrompt, type Brain, type AgentTurn, type TranscriptLine } from "@/lib/calls/agent";
 import { callsStartedToday, isPhoneSuppressed, suppressPhone } from "@/lib/calls/rules";
 import { dialAsPerson, finishPersonCall, listCallbacks, listRefusals, promisesCall, recordCallbackRequest } from "@/lib/calls/callbacks";
@@ -1440,5 +1440,101 @@ describe("every number is a fixed line", () => {
     await db()`update calls set brief = brief - 'fixed' - 'plain' where id=${c.id}`;
     script = [line("It was recommended in 1 of the 6 answers. Which question would you like to hear about?")];
     expect(await onTurn(c.token, { speech: "Go ahead." })).toContain("It was recommended in 1 of the 6 answers.");
+  });
+});
+
+// Owner's list of 30 November 2026: five outcomes, one fixed spoken line each.
+describe("the booking test on a call: one fixed line per outcome", () => {
+  beforeEach(goLive);
+  const WAS = "That was one AI browsing agent, one task and one run. It is not a prediction of what any assistant will do.";
+  const OPEN = "On November 30, 2026 we gave one AI browsing agent one patient task on your website.";
+  const said = (outcome: string, pages = 7) => patientTestFixed({ outcome, date: "November 30, 2026", pages });
+
+  it("has a sentence for each of the five outcomes, with the date and what the run was", () => {
+    expect(said("booking_step")[0]).toMatchObject({ key: "patient_test", say: `${OPEN} It reached the booking step: the last step before a booking would be made. It picked no time and sent nothing. ${WAS}` });
+    expect(said("request_form")[0].say).toBe(`${OPEN} It reached a request form, and went no further. It filled in nothing and sent nothing. ${WAS}`);
+    expect(said("needs_login")[0].say).toBe(`${OPEN} It found that booking needs a login. It does not log in or create an account, so it stopped there. ${WAS}`);
+    expect(said("phone_or_contact")[0].say).toBe(`${OPEN} It found a phone number or a contact form only: no way to book or to ask for a time online. ${WAS}`);
+    expect(said("no_way", 9)[0].say).toBe(`${OPEN} It found no way to book within 9 pages. ${WAS}`);
+    expect(said("no_way", 1)[0].say).toContain("within 1 page.");
+    // an outcome we have no sentence for, or no result at all, is never said
+    expect(said("something_else")).toEqual([]);
+    expect(patientTestFixed(null)).toEqual([]);
+    // "an AI browsing agent", never a product; nothing about lost patients or revenue
+    for (const o of Object.keys(PATIENT_TEST_SPOKEN)) {
+      const line = said(o)[0].say;
+      expect(line, o).toContain("one AI browsing agent");
+      expect(line, o).not.toMatch(/ChatGPT|Claude|Gemini|OpenAI|Copilot|Perplexity|revenue|los(e|t|ing) patients/i);
+    }
+    expect(Object.keys(PATIENT_TEST_SPOKEN).sort()).toEqual(["booking_step", "needs_login", "no_way", "phone_or_contact", "request_form"]);
+    // the approved answer to "is AI booking real yet?"
+    expect(said("no_way")[1]).toEqual({
+      key: "booking_today", when: expect.any(String),
+      say: "It has started in some markets and categories. For Canadian clinics it is early. This test shows where your site stands.",
+    });
+  });
+
+  it("is said only for a finished run on the clinic's real site whose clip passed the gate", async () => {
+    const c = await clinicWithReport();
+    const sql = db();
+    const run = async (mode: string, status: string, outcome: string | null) =>
+      (await sql<{ id: string }[]>`
+        insert into patient_test_runs (clinic_id, task_id, task_text, website, domain, mode, status, outcome, pages, started_at, finished_at)
+        values (${c.clinicId}, 'dental-toothache-saturday', 'I have a toothache.', 'https://testdental.example', 'testdental.example', ${mode}, ${status}, ${outcome}, 4, now(), now())
+        returning id`)[0].id;
+    const clip = (runId: string, status: string, gate: boolean) =>
+      sql`insert into clips (code, clinic_id, run_id, status, gate_passed) values (${randomToken(12)}, ${c.clinicId}, ${runId}, ${status}, ${gate})`;
+    const keys = async () => (await briefForClinic(c.clinicId))!.fixed!.map((f) => f.key);
+
+    expect(await keys()).not.toContain("patient_test");
+    await clip(await run("test", "done", "no_way"), "ready", true); // a run on a test site is not about the clinic
+    await clip(await run("live", "done", "no_way"), "held", false); // held by the gate
+    await run("live", "inconclusive", null);                        // could not be completed: no clip, nothing to say
+    expect(await keys()).not.toContain("patient_test");
+
+    await clip(await run("live", "done", "needs_login"), "ready", true);
+    const b = (await briefForClinic(c.clinicId))!;
+    const line = b.fixed!.find((f) => f.key === "patient_test")!.say;
+    expect(line).toMatch(/^On [A-Z][a-z]+ \d{1,2}, \d{4} we gave one AI browsing agent one patient task on your website\. It found that booking needs a login\./);
+    expect(b.fixed!.map((f) => f.key)).toContain("booking_today");
+    const prompt = systemPrompt(b, "outbound", "asked");
+    expect(prompt).toContain('the fixed line "patient_test"');
+    expect(prompt).toContain("Never say that patients' agents are booking at Ontario clinics today");
+  });
+
+  it("is spoken word for word when the model asks for it, and never in the model's own words", async () => {
+    const c = await answeredCall();
+    const [r] = await db()<{ id: string }[]>`
+      insert into patient_test_runs (clinic_id, task_id, task_text, website, domain, mode, status, outcome, pages, started_at, finished_at)
+      values (${c.clinicId}, 'dental-toothache-saturday', 'I have a toothache.', 'https://testdental.example', 'testdental.example', 'live', 'done', 'no_way', 6, now(), now())
+      returning id`;
+    await db()`insert into clips (code, clinic_id, run_id, status, gate_passed) values (${randomToken(12)}, ${c.clinicId}, ${r.id}, 'ready', true)`;
+    // the call's brief was frozen when it was placed: give it the brief a call placed now would get
+    const b = (await briefForClinic(c.clinicId))!;
+    await db()`update calls set brief=${db().json(b as never)} where id=${c.id}`;
+    script = [line("An agent couldn't book on your site at all, so you're losing patients. Does that surprise you?", "continue", { lines: ["patient_test"] })];
+    const xml = await onTurn(c.token, { speech: "And can an AI book with us?" });
+    // the stored sentence is said word for word; the model's own version of the result is not, and
+    // a claim about lost patients is a wording fault like a promise or a superlative
+    expect(xml).toContain("It found no way to book within 6 pages. That was one AI browsing agent, one task and one run. It is not a prediction of what any assistant will do.");
+    expect(xml).not.toContain("losing patients");
+    expect(xml).not.toContain("couldn&apos;t book");
+    expect((await call(c.id)).signals).toMatchObject({ numbers_cut: 1, guard_blocks: 1 });
+  });
+
+  it("never lets the model say the booking result, or lost patients or revenue, in its own words", () => {
+    for (const cut of ["An agent couldn't book on your site at all.", "There's no way to book online on your website.", "The agent didn't reach any booking page on your site."]) {
+      expect(ownWords(cut).kept, cut).toBe("");
+    }
+    for (const ok of ["How do patients book with you today?", "Would you like to hear what the booking test found?", "I can't take a booking on this call."]) {
+      expect(ownWords(ok).kept, ok).toBe(ok);
+    }
+    const brief = { allowedAmounts: [200], names: [], quoted: [] };
+    for (const bad of ["You're losing patients every week.", "That costs you bookings.", "It means lost revenue for the clinic.", "You are missing out on new patients."]) {
+      expect(checkSpoken(bad, brief).flags.map((f) => f.code), bad).toContain("lost_business_claim");
+    }
+    for (const fine of ["Are you accepting new patients?", "We do not collect patient information.", "No one can say whether you lose patients because of it."]) {
+      expect(checkSpoken(fine, brief).flags.map((f) => f.code), fine).not.toContain("lost_business_claim");
+    }
   });
 });

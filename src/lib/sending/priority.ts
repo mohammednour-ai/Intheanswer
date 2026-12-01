@@ -1,5 +1,6 @@
 import { db } from "../db";
 import type { Evidence } from "../pipeline/audit/types";
+import { OUTCOME_PHRASE } from "../patientTest/types";
 
 /**
  * Send priority, from data the pipeline has already stored (no extra lookups):
@@ -8,6 +9,10 @@ import type { Evidence } from "../pipeline/audit/types";
  *   +2 fewer than 30 reviews
  *   +1 conflicting hours or name
  *   +1 public email on its own site
+ *   AI Patient Test (owner's weights of 30 November 2026), from the clinic's latest run:
+ *   +3 found no way to book, +2 phone or contact form only, +1 booking needs a login;
+ *   nothing for a run that reached a request form or the booking step, and nothing for
+ *   a run that could not be completed (inconclusive): no points either way.
  * Order only: nothing here excludes a clinic. Chains and do-not-solicit
  * clinics never reach this point.
  *
@@ -24,6 +29,22 @@ export interface PriorityInput {
   hoursConflict: boolean;
   nameConflict: boolean;
   emailOnOwnSite: boolean;
+  /** The clinic's latest AI Patient Test run, if it has one: its outcome, or null when it could not be completed. */
+  patientTest?: { outcome: string | null } | null;
+}
+
+/** What the AI Patient Test adds, by outcome. An outcome that is not here adds nothing. */
+export const PATIENT_TEST_POINTS: Record<string, number> = { no_way: 3, phone_or_contact: 2, needs_login: 1 };
+const PATIENT_TEST_MAX = 3;
+
+/** The patient-test line of the score, from the latest run. */
+export function patientTestLine(pt: { outcome: string | null } | null | undefined): PriorityLine {
+  const phrase = pt?.outcome ? (OUTCOME_PHRASE as Record<string, string>)[pt.outcome] ?? pt.outcome : null;
+  return {
+    key: "patient_test", label: "AI Patient Test: how far a booking got", max: PATIENT_TEST_MAX, available: !!pt?.outcome,
+    points: pt?.outcome ? PATIENT_TEST_POINTS[pt.outcome] ?? 0 : 0,
+    why: !pt ? "no booking test yet" : phrase ?? "the booking test could not be completed (inconclusive): no points either way",
+  };
 }
 
 export interface PriorityLine {
@@ -69,7 +90,34 @@ export function computePriority(i: PriorityInput): { score: number; lines: Prior
     why: [i.hoursConflict ? "two sets of hours on the site" : "", i.nameConflict ? "name differs on a directory" : ""].filter(Boolean).join("; ") || "none found",
   });
   lines.push({ key: "own_site_email", label: "Public email on its own site", max: 1, available: true, points: i.emailOnOwnSite ? 1 : 0, why: i.emailOnOwnSite ? "published on the clinic's site" : "not published on the clinic's site" });
+  lines.push(patientTestLine(i.patientTest));
   return { score: lines.reduce((s, l) => s + l.points, 0), lines };
+}
+
+/**
+ * The clinic's latest finished AI Patient Test run on its real site. A run in test mode (our own
+ * test sites) never counts. Null when there is none.
+ */
+export async function latestPatientTest(clinicId: string): Promise<{ outcome: string | null } | null> {
+  const [r] = await db()<{ outcome: string | null }[]>`
+    select outcome from patient_test_runs
+    where clinic_id=${clinicId} and mode='live' and status <> 'running'
+    order by started_at desc limit 1`;
+  return r ?? null;
+}
+
+/**
+ * A patient test finished for a clinic that is already scored: put its line into the stored
+ * breakdown and add the score up again. The other lines stay as the scoring step left them.
+ */
+export async function applyPatientTestToPriority(clinicId: string): Promise<{ score: number } | null> {
+  const sql = db();
+  const [c] = await sql<{ priority_breakdown: PriorityLine[] | null }[]>`select priority_breakdown from clinics where id=${clinicId}`;
+  if (!c) return null;
+  const lines = [...(c.priority_breakdown ?? []).filter((l) => l.key !== "patient_test"), patientTestLine(await latestPatientTest(clinicId))];
+  const score = lines.reduce((s, l) => s + l.points, 0);
+  await sql`update clinics set priority_score=${score}, priority_breakdown=${sql.json(lines as never)} where id=${clinicId}`;
+  return { score };
 }
 
 /** Compute from stored rows and save on the clinic. Called by the scoring step. */
@@ -99,6 +147,7 @@ export async function updateClinicPriority(clinicId: string, auditId: string, re
     recommended, total,
     reviews: snap ? { total: snap.total_count, average: snap.average_rating } : null,
     site, hoursConflict, nameConflict, emailOnOwnSite,
+    patientTest: await latestPatientTest(clinicId),
   });
   await sql`update clinics set priority_score=${p.score}, priority_breakdown=${sql.json(p.lines as never)} where id=${clinicId}`;
   return p;

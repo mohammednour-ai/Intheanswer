@@ -10,7 +10,7 @@ import { rowTrend, type ComparisonData } from "../reports/monthly";
 import { headline } from "../reports/renderTeaser";
 import type { TeaserData } from "../reports/types";
 import { formatLongDate } from "../time";
-import { answerFixed, contactFixed, offerFixed, reportFixed, reviewsFixed, split, teaserFixed, type FixedLine } from "./fixedLines";
+import { answerFixed, contactFixed, offerFixed, patientTestFixed, reportFixed, reviewsFixed, split, teaserFixed, type FixedLine, type PatientTestResult } from "./fixedLines";
 
 /**
  * What the phone agent is allowed to say on one call.
@@ -197,7 +197,7 @@ const offeredNotes = (has: string | null) => (phoneOfferLines(has).length ? offe
  */
 export function fixedFor(
   b: Pick<CallBrief, "kind" | "clinic" | "plan" | "report" | "company" | "answers" | "contact" | "playbook">,
-  o: { teaser?: TeaserData | null; reviews?: { total: number; average: number | null; date: string } | null } = {},
+  o: { teaser?: TeaserData | null; reviews?: { total: number; average: number | null; date: string } | null; patientTest?: PatientTestResult | null } = {},
 ): Pick<CallBrief, "fixed" | "plain"> {
   const switches = b.playbook?.switches ?? DEFAULT_SWITCHES;
   const report = b.kind === "teaser" && o.teaser ? teaserFixed(o.teaser) : reportFixed(b.report);
@@ -208,6 +208,7 @@ export function fixedFor(
   return {
     fixed: [
       ...report,
+      ...(b.clinic ? patientTestFixed(o.patientTest) : []),
       ...offers.fixed,
       ...notes.fixed,
       ...(b.playbook?.reassurance ? [{ key: "reassurance", when: "once on a call, and only when their interest is clear", say: b.playbook.reassurance }] : []),
@@ -240,6 +241,25 @@ export async function generalBrief(): Promise<CallBrief> {
     playbook: playbookFor(switches),
   };
   return { ...b, ...fixedFor(b) };
+}
+
+/**
+ * The clinic's AI Patient Test result, when it has one that may be stated: a finished run on its real
+ * site whose clip passed the verification gate. A run in test mode, a run that could not be
+ * completed, and a clip that was held or withdrawn give nothing to say.
+ */
+export async function storedPatientTest(clinicId: string): Promise<PatientTestResult | null> {
+  const [r] = await db()<{ outcome: string | null; finished_at: Date | null; pages: number }[]>`
+    select r.outcome, r.finished_at, r.pages
+    from clips k join patient_test_runs r on r.id = k.run_id
+    where k.clinic_id = ${clinicId} and k.status = 'ready' and k.gate_passed
+      and r.mode = 'live' and r.status = 'done' and r.outcome is not null
+    order by r.finished_at desc nulls last limit 1`.catch((e: { code?: string }) => {
+    if (e.code === "42P01") return []; // the patient-test tables are not there yet: nothing to say
+    throw e;
+  });
+  if (!r?.outcome || !r.finished_at) return null;
+  return { outcome: r.outcome, date: formatLongDate(new Date(r.finished_at)), pages: r.pages };
 }
 
 /** The clinic's own review figures, when it connected its Business Profile. Google Maps ratings are never stored, so most clinics have none. */
@@ -324,7 +344,7 @@ export async function briefForClinic(clinicId: string, reportId?: string | null)
     canEmailLinks: Boolean(await linkRecipient(clinicId)),
     playbook: playbookFor(switches),
   };
-  return { ...b, ...fixedFor(b, { teaser: rep.kind === "teaser" ? teaser : null, reviews: await storedReviews(clinicId) }) };
+  return { ...b, ...fixedFor(b, { teaser: rep.kind === "teaser" ? teaser : null, reviews: await storedReviews(clinicId), patientTest: await storedPatientTest(clinicId) }) };
 }
 
 /** The fixed lines as the model is shown them: the key, when to use it, and the sentence the system will speak. */

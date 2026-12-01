@@ -35,6 +35,8 @@ const REVIEW_NUMBER = /\b\d+(\.\d)?\s*(stars?|reviews?|ratings?)\b|\brated \d/i;
 const HUMAN_CLAIM = /\b(i am|i'm|this is|you are speaking (to|with)|you're speaking (to|with)) (a |an )?(real |live |actual )?(person|human|human being)\b|\b(i am|i'm) not (a |an )?(ai|a\.i\.|robot|bot|machine|computer|recording)\b/i;
 const DEAL = /\b(discounts?|\d+\s?(%|percent) off|coupons?|promo(tion)?s?|special (offer|price|deal)|free trial|money[- ]back|half price|sale price)\b/gi;
 const CARD = /\b(card number|credit card|debit card|cvv|expiry date)\b/i;
+/** "You're losing patients", "that costs you bookings", anything about revenue: never said, about either test. */
+const LOST_BUSINESS = /\b(?:los(?:e|es|ing|t)|miss(?:es|ing|ed)?|cost(?:s|ing)?(?: you| them| the clinic)?|turn(?:s|ing)? away|leav(?:e|es|ing) .{0,20}on the table)\s+(?:\w+\s+){0,3}(?:patients?|bookings?|appointments?|business|customers?|money|revenue|income)\b|\brevenue\b|\blost (?:patients?|bookings?|business|income)\b/i;
 const URL = /\bhttps?:\/\/\S+|\bwww\.\S+/gi;
 /** "$200", "200 dollars", "200 CAD", "CAD 200", "200 bucks". */
 const MONEY = /\$\s?(\d{1,6}(?:[.,]\d{1,2})?)|\b(\d{1,6}(?:[.,]\d{1,2})?)\s*(?:cad\b|canadian dollars?|dollars?\b|bucks\b)|\bcad\s?(\d{1,6}(?:[.,]\d{1,2})?)/gi;
@@ -92,6 +94,7 @@ export function checkSpoken(raw: string, brief: Pick<CallBrief, "allowedAmounts"
   if (HUMAN_CLAIM.test(text)) flags.push({ code: "human_claim", message: "the agent must never pass for a person" });
   if (offersDeal(text)) flags.push({ code: "invented_deal", message: "discounts and special offers do not exist" });
   if (CARD.test(text) && !/\b(never|not|no|don't|do not|cannot|can't)\b/i.test(text)) flags.push({ code: "payment_on_call", message: "payment is never taken on a call" });
+  if (LOST_BUSINESS.test(withoutDisclaimers(text))) flags.push({ code: "lost_business_claim", message: "nothing is said about lost patients, lost bookings or revenue" });
   if (OWNER_PLACEHOLDER_RE.test(text)) flags.push({ code: "placeholder", message: "an owner detail is still a placeholder" });
   for (const m of text.matchAll(MONEY)) {
     const amount = Number((m[1] ?? m[2] ?? m[3]).replace(",", ""));
