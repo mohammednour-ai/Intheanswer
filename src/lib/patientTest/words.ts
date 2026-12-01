@@ -10,6 +10,8 @@ import { COPILOT_NAME } from "../brand";
 import { LIMITS as RUN_LIMITS, OUTCOME_PHRASE, RETRY_AFTER_DAYS, outcomeText, type Outcome } from "./types";
 
 export const LINE_NAME = "AI Patient Test";
+/** Where the test is available, while it is rolled out (the owner's sentence, 30 November 2026). */
+export const AVAILABILITY = "Rolling out city by city. Once your city is tested, your free report includes it.";
 export const LINE_QUESTION = "Can AI book you?";
 /** The visibility line's question, for pages that show both. */
 export const VISIBILITY_QUESTION = "Does AI name you?";

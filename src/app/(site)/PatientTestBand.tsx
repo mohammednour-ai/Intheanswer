@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { OUTCOMES, type Vertical } from "@/lib/patientTest/journey";
 import { outcomeMarkSvg } from "@/lib/patientTest/marks";
-import { LINE_QUESTION, METHOD_LINE, OUTCOME_WORDS, disclaimer, notTestedLine } from "@/lib/patientTest/words";
+import { AVAILABILITY, LINE_QUESTION, METHOD_LINE, OUTCOME_WORDS, disclaimer, notTestedLine } from "@/lib/patientTest/words";
 import { EXAMPLE_TASK, OUTCOME_MEANING, type PatientTested } from "./patientTested";
 import site from "./site.module.css";
 import p from "./patient.module.css";
@@ -46,6 +46,7 @@ function Teaser() {
             <span className={p.exampleLabel}>A patient task, for example</span>
             <p className={site.bubbleSmall}>{EXAMPLE_TASK}</p>
           </div>
+          <p className={p.avail}>{AVAILABILITY}</p>
         </div>
         <div className={p.side}>
           <span className={p.sideHead}>Five ways a run can end</span>
@@ -84,6 +85,7 @@ function Counted({ tested }: { tested: PatientTested }) {
             </span>
           </h2>
           <p className={site.bubbleSmall}>{tested.task.text}</p>
+          <p className={p.avail}>{AVAILABILITY}</p>
         </div>
         <div className={p.side}>
           <ul className={p.rows}>
