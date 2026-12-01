@@ -19,7 +19,7 @@ const fakeVoice: VoiceProvider = { async placeCall() { return { sid: "CA1" }; },
 
 function line(say: string, action: AgentTurn["action"] = "continue"): AgentTurn {
   return {
-    say, action, stage: "facts", pains: [], buying_signal: false, declined: false, not_decision_maker: false,
+    lines: [], say, action, stage: "facts", pains: [], buying_signal: false, declined: false, not_decision_maker: false,
     send: null, plan: null, confirmed: false, follow_up_ok: false, handoff_note: null, callback_ok: false, clinic_search: null, clinic_choice: null,
   };
 }

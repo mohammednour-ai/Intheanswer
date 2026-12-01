@@ -9,6 +9,8 @@ import { FIXES, type FullReportData } from "../reports/fullReport";
 import { rowTrend, type ComparisonData } from "../reports/monthly";
 import { headline } from "../reports/renderTeaser";
 import type { TeaserData } from "../reports/types";
+import { formatLongDate } from "../time";
+import { answerFixed, contactFixed, offerFixed, reportFixed, reviewsFixed, split, teaserFixed, type FixedLine } from "./fixedLines";
 
 /**
  * What the phone agent is allowed to say on one call.
@@ -32,7 +34,7 @@ export interface CallBrief {
   /** Who we are and how the service works. */
   company: string[];
   /** The owner's approved answers to common questions. */
-  answers: { question: string; answer: string }[];
+  answers: { key?: string; question: string; answer: string }[];
   contact: { ownerName: string; title: string; businessName: string; phone: string; email: string };
   /** Dollar amounts the agent may say. Anything else is stopped before it is spoken. */
   allowedAmounts: number[];
@@ -47,6 +49,14 @@ export interface CallBrief {
    * before the playbook existed.
    */
   playbook?: CallPlaybook;
+  /**
+   * Every sentence with a number or a result in it, written by the program from stored data and
+   * spoken word for word (fixedLines.ts). The model asks for one by its key and never says a number
+   * in its own words. Missing on a brief stored before 30 November 2026: such a call runs as before.
+   */
+  fixed?: FixedLine[];
+  /** What the model may put in its own words: the lines of the brief that carry no number. */
+  plain?: { report: string[]; offers: string[]; company: string[]; answers: { question: string; answer: string }[] };
 }
 
 export interface CallPlaybook {
@@ -80,10 +90,12 @@ const RESULT_KEY =
 export function offerLines(has: string | null, switches: Switches = DEFAULT_SWITCHES): string[] {
   const plans = phoneOfferLines(has, switches);
   if (!plans.length) return [];
+  return [...plans, priceNote(), ...(has ? [] : [REPORT_CREDIT_TEXT]), ...offerNotes(has)];
+}
+
+/** How buying works, beside the plans themselves. */
+function offerNotes(has: string | null): string[] {
   return [
-    ...plans,
-    priceNote(),
-    ...(has ? [] : [REPORT_CREDIT_TEXT]),
     "The free report is the clinic's to keep whether or not it buys anything.",
     "Buying is by card through a checkout link: the buttons at the end of the report, or a link emailed on request. Payment is never taken on a phone call.",
     "What happens after checkout: a receipt at once; the full report by email once it has been checked. On Visibility we then write to arrange access to the clinic's website, so we can publish the answer pages. On Growth there is a short form about the website, so the rebuild can begin. On both, the first monthly report comes about 30 days later.",
@@ -112,7 +124,7 @@ function companyLines(): string[] {
   ];
 }
 
-function teaserLines(d: TeaserData): string[] {
+export function teaserLines(d: TeaserData): string[] {
   const out = [
     `This is the free report for ${d.clinic.name} in ${d.clinic.city}, Ontario.`,
     `The test: on ${d.test.date} we asked ${d.test.assistant} (model ${d.test.servedModels.join(", ")}, web search on) ${d.test.questionCount} questions a patient in ${d.clinic.city} might ask when looking for a ${d.sector.patientNoun}.`,
@@ -170,9 +182,47 @@ function fullLines(d: FullReportData, teaser: TeaserData | null): string[] {
   return out;
 }
 
-async function approvedAnswers(): Promise<{ question: string; answer: string }[]> {
+export async function approvedAnswers(): Promise<{ key: string; question: string; answer: string }[]> {
   // The price answer is left out: the plans and their prices are listed in full just above it in the brief.
-  return (await answersFor("phone")).filter((a) => a.key !== "price").map(({ question, answer }) => ({ question, answer }));
+  return (await answersFor("phone")).filter((a) => a.key !== "price").map(({ key, question, answer }) => ({ key, question, answer }));
+}
+
+const offeredNotes = (has: string | null) => (phoneOfferLines(has).length ? offerNotes(has) : []);
+
+/**
+ * The two halves the model works from: the fixed lines (anything with a number or a result, said
+ * word for word by key) and what is left for its own words. `teaser` is given when the report on
+ * the call is the free report: its lines are then written for the ear; any other report is said
+ * line by line as stored.
+ */
+export function fixedFor(
+  b: Pick<CallBrief, "kind" | "clinic" | "plan" | "report" | "company" | "answers" | "contact" | "playbook">,
+  o: { teaser?: TeaserData | null; reviews?: { total: number; average: number | null; date: string } | null } = {},
+): Pick<CallBrief, "fixed" | "plain"> {
+  const switches = b.playbook?.switches ?? DEFAULT_SWITCHES;
+  const report = b.kind === "teaser" && o.teaser ? teaserFixed(o.teaser) : reportFixed(b.report);
+  const offers = offerFixed(b.plan, switches);
+  const notes = split(offeredNotes(b.plan), "buying");
+  const company = split(b.company, "about");
+  const answers = answerFixed(b.answers);
+  return {
+    fixed: [
+      ...report,
+      ...offers.fixed,
+      ...notes.fixed,
+      ...(b.playbook?.reassurance ? [{ key: "reassurance", when: "once on a call, and only when their interest is clear", say: b.playbook.reassurance }] : []),
+      ...company.fixed,
+      ...answers.fixed,
+      ...(b.clinic ? [reviewsFixed(o.reviews ?? null)] : []),
+      contactFixed(b.contact),
+    ],
+    plain: {
+      report: b.kind === "teaser" && o.teaser ? b.report.slice(0, 1) : [],
+      offers: [...offers.plain, ...notes.plain],
+      company: company.plain,
+      answers: answers.plain,
+    },
+  };
 }
 
 function contact(): CallBrief["contact"] {
@@ -183,11 +233,24 @@ function contact(): CallBrief["contact"] {
 /** For a caller we cannot match to a clinic: the service and its prices, no report. */
 export async function generalBrief(): Promise<CallBrief> {
   const switches = await offerSwitches();
-  return {
+  const b: CallBrief = {
     kind: "general", clinic: null, reportId: null, reportToken: null, plan: null, report: [],
     offers: offerLines(null, switches), company: companyLines(), answers: await approvedAnswers(), contact: contact(),
     allowedAmounts: allowedAmounts(), names: [], quoted: fixedSentences(switches), canEmailLinks: false,
     playbook: playbookFor(switches),
+  };
+  return { ...b, ...fixedFor(b) };
+}
+
+/** The clinic's own review figures, when it connected its Business Profile. Google Maps ratings are never stored, so most clinics have none. */
+async function storedReviews(clinicId: string): Promise<{ total: number; average: number | null; date: string } | null> {
+  const [s] = await db()<{ total_count: number | null; average_rating: number | null; created_at: Date }[]>`
+    select total_count, average_rating, created_at from review_snapshots where clinic_id=${clinicId} order by created_at desc limit 1`;
+  if (!s || s.total_count == null) return null;
+  return {
+    total: s.total_count,
+    average: s.average_rating == null ? null : Number(s.average_rating),
+    date: formatLongDate(new Date(s.created_at)),
   };
 }
 
@@ -254,16 +317,47 @@ export async function briefForClinic(clinicId: string, reportId?: string | null)
     // the published promise sentences are fixed wording, not ours to rephrase or to scan
     ...fixedSentences(switches),
   ];
-  return {
+  const b: CallBrief = {
     kind: rep.kind as CallBrief["kind"], clinic: c, reportId: rep.id, reportToken: rep.token, plan, report,
     offers: offerLines(plan, switches), company: companyLines(), answers: await approvedAnswers(), contact: contact(),
     allowedAmounts: allowedAmounts(), names: [...new Set(names.filter(Boolean))], quoted: [...new Set(quoted.filter(Boolean))],
     canEmailLinks: Boolean(await linkRecipient(clinicId)),
     playbook: playbookFor(switches),
   };
+  return { ...b, ...fixedFor(b, { teaser: rep.kind === "teaser" ? teaser : null, reviews: await storedReviews(clinicId) }) };
 }
 
-/** The brief as the model reads it. */
+/** The fixed lines as the model is shown them: the key, when to use it, and the sentence the system will speak. */
+export function fixedText(b: CallBrief): string {
+  return (b.fixed ?? []).map((f) => `- [${f.key}]${f.when ? ` (${f.when})` : ""} ${f.say}`).join("\n");
+}
+
+/**
+ * The brief as the model that holds the call reads it: the fixed lines by key, then what it may put
+ * in its own words. No number appears outside a fixed line. A brief stored before fixed lines
+ * existed is shown in full, as it always was.
+ */
+export function agentBriefText(b: CallBrief): string {
+  if (!b.fixed || !b.plain) return briefText(b);
+  const c = b.contact;
+  const section = (title: string, lines: string[]) => (lines.length ? `### ${title}\n${lines.map((l) => `- ${l}`).join("\n")}` : "");
+  return [
+    b.clinic ? `Clinic on this call: ${b.clinic.name}${b.clinic.city ? `, ${b.clinic.city}, Ontario` : ""}${b.clinic.domain ? ` (${b.clinic.domain})` : ""}.` : "Clinic on this call: not identified. There is no report in front of you.",
+    b.plan ? `This clinic is already a customer (${planName(b.plan)}). Help them with their report; do not sell them what they have.` : "",
+    `## Fixed lines: the only way a number or a result is said\nEach has a key in square brackets, a note in round brackets on when to use it, and then the sentence itself. To say one, put its key in "lines". The system speaks the sentence for you, word for word, before your own words.\n${fixedText(b)}`,
+    "## What you may put in your own words\nNone of this has a number in it. Say it plainly and briefly, and add no number to it.",
+    section("The report", b.plain.report),
+    section(b.plan ? "Options this clinic does not have yet (mention only if they ask)" : "The paid options: what each is", b.plain.offers),
+    section("About In The Answer", b.plain.company),
+    b.plain.answers.length
+      ? `### Approved answers to common questions and objections\nSome were written by the owner in the first person. Give the same content speaking for the company ("we"); you are not the owner. Keep the shape: acknowledge, one fact, one question. (An answer that carries a number is a fixed line above: its key starts with answer_.)\n${b.plain.answers.map((a) => `- Q: ${a.question}\n  A: ${a.answer}`).join("\n")}`
+      : "",
+    `### Who to pass people to\n- ${c.ownerName}, ${c.title}, ${c.businessName}. The phone number and the email address are the fixed line "contact".`,
+    b.canEmailLinks ? "An email address is on file for this clinic: the one its report was sent to. The report and the checkout links can be emailed there on request." : "No email address is on file for this caller: if they want something sent, hand off to the owner.",
+  ].filter(Boolean).join("\n\n");
+}
+
+/** The whole brief, every line of it: what the after-call review checks the transcript against. */
 export function briefText(b: CallBrief): string {
   const c = b.contact;
   const section = (title: string, lines: string[]) => (lines.length ? `## ${title}\n${lines.map((l) => `- ${l}`).join("\n")}` : "");
@@ -277,6 +371,7 @@ export function briefText(b: CallBrief): string {
       ? `## Approved answers to common questions and objections\nSome were written by the owner in the first person. Give the same content speaking for the company ("we"); you are not the owner. Keep the shape: acknowledge, one fact, one question.\n${b.answers.map((a) => `- Q: ${a.question}\n  A: ${a.answer}`).join("\n")}`
       : "",
     `## Who to pass people to\n- ${c.ownerName}, ${c.title}, ${c.businessName}. Phone ${c.phone}. Email ${c.email}.`,
-    b.canEmailLinks ? "An email address is on file for this clinic, so the report and the checkout links can be emailed on request." : "No email address is on file for this caller: if they want something sent, hand off to the owner.",
+    b.fixed?.length ? `## Fixed lines the system speaks for the assistant, word for word (each one is supported as it stands)\n${fixedText(b)}` : "",
+    b.canEmailLinks ? "An email address is on file for this clinic: the one its report was sent to. The report and the checkout links can be emailed there on request." : "No email address is on file for this caller: if they want something sent, hand off to the owner.",
   ].filter(Boolean).join("\n\n");
 }

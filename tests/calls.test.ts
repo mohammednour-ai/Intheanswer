@@ -10,7 +10,8 @@ import { isSuppressed } from "@/lib/sending/suppression";
 import { normalizeCanadianPhone, spokenCode, speakablePhone } from "@/lib/calls/phone";
 import { sayAndHangUp, sayAndListen } from "@/lib/calls/twiml";
 import { checkSpoken, hearsOptOut, FALLBACK_LINE } from "@/lib/calls/guard";
-import { allowedAmounts, briefForClinic, briefText, generalBrief, offerLines } from "@/lib/calls/brief";
+import { agentBriefText, allowedAmounts, briefForClinic, briefText, generalBrief, offerLines } from "@/lib/calls/brief";
+import { hasNumber, ownWords } from "@/lib/calls/fixedLines";
 import { numberAnswer, reviewTranscript, systemPrompt, type Brain, type AgentTurn, type TranscriptLine } from "@/lib/calls/agent";
 import { callsStartedToday, isPhoneSuppressed, suppressPhone } from "@/lib/calls/rules";
 import { dialAsPerson, finishPersonCall, listCallbacks, listRefusals, promisesCall, recordCallbackRequest } from "@/lib/calls/callbacks";
@@ -52,7 +53,7 @@ const scriptedBrain: Brain = async (i) => {
 };
 function line(say: string, action: AgentTurn["action"] = "continue", more: Partial<Omit<AgentTurn, "say" | "action">> = {}): AgentTurn {
   return {
-    say, action, stage: "facts", pains: [], buying_signal: false, declined: false, not_decision_maker: false,
+    lines: [], say, action, stage: "facts", pains: [], buying_signal: false, declined: false, not_decision_maker: false,
     send: null, plan: null, confirmed: false, follow_up_ok: false, handoff_note: null, callback_ok: false, clinic_search: null, clinic_choice: null, ...more,
   };
 }
@@ -528,9 +529,10 @@ describe("the conversation", () => {
   });
   it("passes the brief and the transcript to the model and speaks its line", async () => {
     const c = await answeredCall();
-    script = [line("Claude recommended your clinic in 1 of the 6 answers. Which question would you like to hear about?")];
+    // the result is a fixed line the model asks for by its key; its own words carry no number
+    script = [line("Which question would you like to hear about?", "continue", { lines: ["headline"] })];
     const xml = await onTurn(c.token, { speech: "Yes, go ahead." });
-    expect(xml).toContain("recommended your clinic in 1 of the 6 answers");
+    expect(xml).toContain("Out of the 6 questions we asked, Test Dental was recommended in 1, listed only in 1, and not named in 4. Which question would you like to hear about?");
     expect(xml).toContain("<Gather");
     expect(asked[0].heard).toBe("Yes, go ahead.");
     expect(asked[0].brief.report.join(" ")).toContain("Birchwood Dental Clinic");
@@ -713,9 +715,12 @@ describe("the playbook on a call", () => {
     const prompt = systemPrompt(asked[0].brief, "outbound", "asked");
     expect(prompt).toContain("You are Ansa, the AI assistant that speaks on the phone for In The Answer.");
     expect(prompt).toContain('(missed_calls) "What happens when someone calls after hours or when the front desk is busy?"');
-    expect(prompt).toContain(`Say this sentence word for word: "${reassurance()}"`);
+    // the reassurance sentence and the review figures are fixed lines: asked for by key, spoken by the system
+    expect(prompt).toContain('Put "reassurance" in lines');
+    expect(prompt).toContain(`- [reassurance] (once on a call, and only when their interest is clear) ${reassurance()}`);
     expect(prompt).toContain("Transformation is never priced on a call");
-    expect(prompt).toContain("you never say them"); // review numbers
+    expect(prompt).toContain('put "reviews" in lines');
+    expect(prompt).toContain("I do not read them out on a call.");
     expect(asked[0].progress).toMatchObject({ pains: [], reassured: false, declined: false, pendingCheckout: null });
     const xml = await onTurn(c.token, { speech: "Honestly we miss a lot of calls after five." });
     expect(xml).toContain("AI receptionist");
@@ -1072,7 +1077,7 @@ describe("a clinic phones us", () => {
     script = [
       line("One moment.", "continue", { clinic_search: "Test Dental, Barrie" }),
       line("Great.", "continue", { clinic_choice: "1" }),
-      line("It was recommended in 1 of the 6 answers."),
+      line("Does that match what you'd expect?", "continue", { lines: ["headline"] }),
       line("The best clinic in town will be recommended."),
     ];
     await onTurn(c.token, { speech: "Test Dental in Barrie." });
@@ -1090,12 +1095,12 @@ describe("a clinic phones us", () => {
       [true, "Hi, this is Ansa, the AI ass"],
       [true, "I found Test Dental in Barri"],
       [true, "Thanks. I have the report fo"],
-      [false, "It was recommended in 1 of t"],
+      [false, "Out of the 6 questions we as"],
       [true, FALLBACK_LINE.slice(0, 28)],
     ]);
     const shown = reviewTranscript(seen);
     expect(shown).toContain("Service line: Hi, this is Ansa, the AI assistant from In The Answer.");
-    expect(shown).toContain("Assistant: It was recommended in 1 of the 6 answers.");
+    expect(shown).toContain("Assistant: Out of the 6 questions we asked, Test Dental was recommended in 1, listed only in 1, and not named in 4. Does that match what you'd expect?");
     expect(shown).toContain("Caller: What was the result?");
     expect(shown).toContain('Note: Looked up "Test Dental, Barrie"');
     expect(shown).not.toMatch(/Assistant: (Hi, this is Ansa|I found|Thanks\. I have the report)/);
@@ -1312,5 +1317,128 @@ describe("nobody phones a clinic that did not ask", () => {
     expect(await db()`select 1 from calls`).toHaveLength(0);
     expect(await db()`select 1 from jobs where kind='place_call'`).toHaveLength(0);
     expect(await db()`select caller, source, note from call_consents`).toEqual([{ caller: "person", source: "email_reply", note: "Reply of 12 November: please phone me yourself" }]);
+  });
+});
+
+// Owner rule of 29 November 2026: the model never rephrases a number. Every number is a fixed line.
+describe("every number is a fixed line", () => {
+  beforeEach(goLive);
+  const HEADLINE = "Out of the 6 questions we asked, Test Dental was recommended in 1, listed only in 1, and not named in 4.";
+
+  it("writes the headline from the stored score, with all three counts", async () => {
+    const r = await clinicWithReport();
+    const b = (await briefForClinic(r.clinicId))!;
+    const fixed = Object.fromEntries(b.fixed!.map((f) => [f.key, f.say]));
+    expect(fixed.headline).toBe(HEADLINE);
+    expect(fixed.q4).toMatch(/^Question 4 was: ".+" The result for Test Dental was recommended\./);
+    expect(fixed.q3).toContain("The result for Test Dental was listed only.");
+    expect(fixed.price_visibility).toBe("The Visibility plan is 200 dollars a month, month to month.");
+    expect(fixed.price_growth).toBe("The Growth plan is 450 dollars a month plus 500 dollars setup, with a 6-month minimum, then month to month.");
+    expect(fixed.price_transformation).toBe("The Transformation plan is quoted after a short review with the founder. It is never priced on a call.");
+    expect(fixed.credit).toBe("If you start a monthly plan within 30 days of buying the full report, the 200 dollars you paid for it is credited to your first month.");
+    expect(fixed.contact).toBe("You can reach Sam Owner at 7 0 5, 5 5 5, 0 1 0 0, or by email at hello@intheanswer.ca.");
+    // no review figure is stored for a clinic that has not connected its own profile, so none is said
+    expect(fixed.reviews).toBe("Your rating and your review count are shown live in your web report, straight from Google. I do not read them out on a call.");
+    // and nothing the model may put in its own words has a number in it
+    const plain = [...b.plain!.report, ...b.plain!.offers, ...b.plain!.company, ...b.plain!.answers.map((a) => a.answer)];
+    for (const l of plain) expect(hasNumber(l), l).toBe(false);
+    // the model's view of the brief has every number inside a fixed line
+    const agentView = agentBriefText(b);
+    expect(agentView).toContain(`- [headline] (the headline result of the report; say it first, before any other fact) ${HEADLINE}`);
+    expect(agentView.split("## What you may put in your own words")[1]).not.toMatch(/\d/);
+  });
+
+  it("says a stored review figure only for a clinic that connected its own profile", async () => {
+    const r = await clinicWithReport();
+    await db()`insert into review_snapshots (clinic_id, run_label, total_count, average_rating, analysis_level) values (${r.clinicId}, '2026-11', 212, 4.7, 'light')`;
+    const b = (await briefForClinic(r.clinicId))!;
+    expect(b.fixed!.find((f) => f.key === "reviews")!.say).toMatch(/^When we read your Google Business Profile on [A-Z][a-z]+ \d{1,2}, \d{4}, it had 212 reviews, with an average rating of 4\.7\.$/);
+  });
+
+  // The regression: on 29 November 2026 the model was given "recommended in 1 of 6, listed only in 1" and said this.
+  it("does not let the model reword the result: the 1-of-6 case", async () => {
+    const c = await answeredCall();
+    const wrong = "The headline is that Test Dental came up in one of the six questions we tested, and it wasn't recommended in any of them.";
+    script = [line(`Thanks, good to know. ${wrong} Does that match what you'd expect?`)];
+    const xml = await onTurn(c.token, { speech: "Yes, I'm the owner, go ahead." });
+    // the stored headline is said instead, word for word, and the wrong sentence is not spoken
+    expect(xml).toContain(`${HEADLINE} Thanks, good to know. Does that match what you&apos;d expect?`);
+    expect(xml).not.toContain("recommended in any");
+    expect(xml).not.toContain("one of the six");
+    const t = await turns(c.id);
+    expect(t.at(-1)!.blocked_text).toContain(wrong);
+    const after = await call(c.id);
+    expect(after.signals).toMatchObject({ numbers_cut: 1 });
+    expect(after.signals.guard_blocks).toBeUndefined(); // not a wording strike: the call goes on
+    expect(after.status).toBe("in_progress");
+
+    // the other wrong version from that day, on a later turn: the headline was already said, so only the cut happens
+    script = [line("It showed up in one of the six questions we tested, and it was recommended there. Shall I go on?")];
+    const again = await onTurn(c.token, { speech: "Say that again?" });
+    expect(again).toContain("Shall I go on?");
+    expect(again).not.toContain("one of the six");
+    expect(again).not.toContain(HEADLINE);
+    expect((await call(c.id)).signals).toMatchObject({ numbers_cut: 2 });
+  });
+
+  it("cuts a result said without any number, and a price in the model's own words, even a right one", async () => {
+    expect(ownWords("You weren't recommended. Does that surprise you?")).toMatchObject({ kept: "Does that surprise you?", about: { result: true } });
+    expect(ownWords("It came up in some of them.").kept).toBe("");
+    expect(ownWords("Growth is 450 dollars a month.")).toMatchObject({ kept: "", about: { money: true } });
+    expect(ownWords("It's about four fifty a month.").kept).toBe("");
+    expect(ownWords("That's within one business day.").kept).toBe("");
+    // everyday speech is left alone
+    for (const ok of ["One moment.", "Got it. Which one would you like to hear about?", "No one can guarantee what an AI assistant will recommend.", "Would you like to hear which clinics were recommended instead?", "Let me double-check that for you.", "That makes sense. What happens when someone calls after hours?"]) {
+      expect(ownWords(ok), ok).toMatchObject({ kept: ok, dropped: [] });
+    }
+  });
+
+  it("says a price only as its fixed line, and at most two fixed lines a turn", async () => {
+    const c = await answeredCall();
+    script = [
+      line("Growth is 450 dollars a month plus 500 dollars setup. Would that suit you?", "continue", { stage: "offer", buying_signal: true, lines: ["price_growth", "credit", "price_visibility", "not_a_key"] }),
+    ];
+    const xml = await onTurn(c.token, { speech: "What does Growth cost?" });
+    expect(xml).toContain("The Growth plan is 450 dollars a month plus 500 dollars setup, with a 6-month minimum, then month to month. If you start a monthly plan within 30 days of buying the full report, the 200 dollars you paid for it is credited to your first month. Would that suit you?");
+    expect(xml).not.toContain("The Visibility plan is");
+    expect(xml).not.toContain("Growth is 450 dollars a month plus 500 dollars setup.");
+  });
+
+  it("asks what they want exactly when all the model wrote was a number", async () => {
+    const c = await answeredCall();
+    script = [line("It's 200 dollars a month.", "continue", { stage: "offer", buying_signal: true })];
+    const xml = await onTurn(c.token, { speech: "How much?" });
+    expect(xml).toContain("Let me give you that exactly as it&apos;s written.");
+    expect(xml).not.toContain("200");
+    // that line is ours: the after-call review does not read it as the model's
+    expect((await db()<{ fixed: boolean }[]>`select fixed from call_turns where call_id=${c.id} and role='agent' order by seq desc limit 1`)[0].fixed).toBe(true);
+  });
+
+  it("still counts a promise inside a sentence that was cut for its number", async () => {
+    const c = await answeredCall();
+    script = [line("I guarantee you will be recommended in 5 of the 6 answers.", "continue", { lines: ["headline"] })];
+    const xml = await onTurn(c.token, { speech: "Will it work?" });
+    expect(xml).not.toContain("guarantee");
+    expect(xml).not.toContain("5 of the 6");
+    expect((await call(c.id)).signals).toMatchObject({ guard_blocks: 1 });
+  });
+
+  it("tells the model that numbers are never in its own words, and gives the reviewer the fixed lines", async () => {
+    const r = await clinicWithReport();
+    const b = (await briefForClinic(r.clinicId))!;
+    const prompt = systemPrompt(b, "outbound", "asked");
+    expect(prompt).toContain("# Numbers and results: never in your own words");
+    expect(prompt).toContain('put "headline" in lines');
+    expect(prompt).not.toContain('prices as "200 dollars"');
+    // the after-call review reads the whole brief, fixed lines included, so a fixed line is supported as it stands
+    expect(briefText(b)).toContain(`- [headline] (the headline result of the report; say it first, before any other fact) ${HEADLINE}`);
+    expect(briefText(b)).toContain("Headline: Recommended in 1 of 6 answers.");
+  });
+
+  it("runs a call whose brief was stored before fixed lines existed as it always did", async () => {
+    const c = await answeredCall();
+    await db()`update calls set brief = brief - 'fixed' - 'plain' where id=${c.id}`;
+    script = [line("It was recommended in 1 of the 6 answers. Which question would you like to hear about?")];
+    expect(await onTurn(c.token, { speech: "Go ahead." })).toContain("It was recommended in 1 of the 6 answers.");
   });
 });

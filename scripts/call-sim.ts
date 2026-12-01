@@ -10,15 +10,19 @@
  * playbook rules as on a real call; only the telephone is missing. Type what
  * the caller says and press Enter; an empty line is a silence; Ctrl+C ends.
  * Nothing is stored, dialled or sent: an email the agent would send is only
- * printed. Each reply is one model call on your ANTHROPIC_API_KEY.
+ * printed. Each reply is one model call on your ANTHROPIC_API_KEY. When the
+ * call ends (the assistant says goodbye, or the input runs out) the after-call
+ * review reads the transcript against the brief, as it does after a real call,
+ * and prints every sentence it could not support.
  */
 import readline from "node:readline";
 import { closeDb, db } from "../src/lib/db";
 import { ownerDetails } from "../src/lib/env";
 import { sampleTeaser } from "../src/lib/reports/sample";
 import { DEFAULT_SWITCHES, TIERS, isOnlineTier, offeredTo, type OnlineTier, type PillarKey } from "../src/lib/offer";
-import { allowedAmounts, briefForClinic, generalBrief, offerLines, playbookFor, type CallBrief } from "../src/lib/calls/brief";
-import { claudeBrain, voiceModel, type TranscriptLine } from "../src/lib/calls/agent";
+import { allowedAmounts, briefForClinic, fixedFor, generalBrief, offerLines, playbookFor, teaserLines, type CallBrief } from "../src/lib/calls/brief";
+import { claudeBrain, claudeReviewer, voiceModel, type TranscriptLine } from "../src/lib/calls/agent";
+import { MAX_FIXED_PER_TURN, ownWords } from "../src/lib/calls/fixedLines";
 import { FALLBACK_LINE, checkSpoken, hearsOptOut } from "../src/lib/calls/guard";
 import { ASKS_TO_SEND, LINES, MAX_NAME_MISSES, inboundGreeting, outboundGreeting } from "../src/lib/calls/engine";
 import { BUYING_LINES, PAINS, checkPlaybook, fixedSentences, linkSent, readBack, type Pain } from "../src/lib/calls/playbook";
@@ -28,21 +32,14 @@ import { answersFor } from "../src/lib/answers";
 
 /** The sample report as a brief. It needs no database; when one is reachable, the approved answers are read from it. */
 async function sampleBrief(): Promise<CallBrief> {
-  const answers = await answersFor("phone").then((rows) => rows.filter((a) => a.key !== "price").map(({ question, answer }) => ({ question, answer }))).catch(() => []);
+  const answers = await answersFor("phone").then((rows) => rows.filter((a) => a.key !== "price").map(({ key, question, answer }) => ({ key, question, answer }))).catch(() => []);
   const d = sampleTeaser();
   const o = ownerDetails();
-  const status: Record<string, string> = { recommended: "Recommended", listed_only: "Listed only", not_named: "Not named" };
-  return {
+  const brief: CallBrief = {
     kind: "teaser",
     clinic: { id: "sample", name: d.clinic.name, city: d.clinic.city, domain: d.clinic.domain },
     reportId: null, reportToken: null, plan: null,
-    report: [
-      `This is the free report for ${d.clinic.name} in ${d.clinic.city}, Ontario.`,
-      ...d.summary,
-      ...d.rows.map((r) => `Question ${r.questionIndex + 1}: "${r.question}" Result: ${status[r.status]}. Clinics the answer recommended: ${r.namedInstead.join(", ") || "none"}.`),
-      ...d.findings.map((f, i) => `Website finding ${i + 1}, ${f.title}: ${f.text}`),
-      `Limits of the test: ${d.limits}`,
-    ],
+    report: teaserLines(d),
     offers: offerLines(null),
     company: [`In The Answer is an Ontario company. It tests whether AI assistants name a local clinic when patients ask for a recommendation, and rebuilds and runs what that depends on.`],
     answers,
@@ -53,6 +50,8 @@ async function sampleBrief(): Promise<CallBrief> {
     canEmailLinks: true,
     playbook: playbookFor(DEFAULT_SWITCHES),
   };
+  // as on a real call: every number is a fixed line, written from the stored report
+  return { ...brief, ...fixedFor(brief, { teaser: d }) };
 }
 
 async function loadBrief(arg: string | undefined): Promise<CallBrief> {
@@ -74,7 +73,7 @@ async function main() {
   let found: { id: string; name: string; city: string | null }[] = [];
   let misses = 0;
   // where the call stands against the playbook (the engine keeps the same on the call row)
-  const st = { pains: [] as Pain[], buying: false, declined: false, reassured: false, pillars: [] as PillarKey[], pendingCheckout: null as OnlineTier | null, unclear: 0, callback: false };
+  const st = { pains: [] as Pain[], buying: false, declined: false, reassured: false, pillars: [] as PillarKey[], pendingCheckout: null as OnlineTier | null, unclear: 0, callback: false, fixedSaid: [] as string[] };
   const opening = inbound
     ? inboundGreeting(null)
     : outboundGreeting({ contactName: null, clinic: brief.clinic?.name ?? null, source: "web_form" });
@@ -170,21 +169,38 @@ async function main() {
     const sends = turn.send && ASKS_TO_SEND.test(turn.say) ? "only offering to email: nothing is sent until they say yes"
       : turn.send === "report" ? "the report and the plans would be emailed now, without review" : turn.send === "summary" ? "a summary would be written after the call and wait for the owner's approval" : "";
 
-    let checked = checkSpoken(turn.say, brief);
-    let note = "";
+    // As in the engine: the fixed lines the model asked for are said word for word, in front of its own
+    // words, and a sentence of its own that states a number or a result is cut.
+    const fixedByKey = new Map((brief.fixed ?? []).map((f) => [f.key, f.say]));
+    let keys = leaving ? [] : [...new Set(turn.lines ?? [])].filter((k) => fixedByKey.has(k)).slice(0, MAX_FIXED_PER_TURN);
+    const own = fixedByKey.size ? ownWords(turn.say) : { kept: turn.say, dropped: [] as string[], about: { result: false, money: false } };
+    if (own.dropped.length && !keys.length && !leaving && own.about.result && fixedByKey.has("headline") && !st.fixedSaid.includes("headline")) keys = ["headline"];
+    let fixedPart = keys.map((k) => fixedByKey.get(k)!).join(" ");
+    let checked = own.kept.trim() ? checkSpoken(own.kept, brief)
+      : fixedPart ? { ok: true, text: "", flags: [] }
+      : own.dropped.length ? { ok: true, text: LINES.exactly, flags: [] }
+      : checkSpoken(turn.say, brief);
+    const whole = () => [fixedPart, checked.text].filter(Boolean).join(" ");
+    let note = own.dropped.length ? `cut from the model's own words (a number or a result): ${own.dropped.join(" ")}` : "";
     if (checked.ok && brief.playbook) {
-      const play = checkPlaybook(checked.text, { pains: st.pains, buyingSignal: st.buying, declined: st.declined, pillarsNamed: st.pillars, reassured: st.reassured }, brief.playbook.switches);
-      if (!play.flags.length) {
-        st.pillars = [...new Set([...st.pillars, ...play.pillars])];
-        if (brief.playbook.reassurance && checked.text.includes(brief.playbook.reassurance)) st.reassured = true;
+      const pst = { pains: st.pains, buyingSignal: st.buying, declined: st.declined, pillarsNamed: st.pillars, reassured: st.reassured };
+      const all = checkPlaybook(whole(), pst, brief.playbook.switches);
+      const mine = fixedPart ? checkPlaybook(checked.text, pst, brief.playbook.switches) : all;
+      const flags = [...all.flags.filter((f) => f.code !== "promise_wording"), ...mine.flags.filter((f) => f.code === "promise_wording")];
+      if (!flags.length) {
+        st.pillars = [...new Set([...st.pillars, ...all.pillars])];
+        if (brief.playbook.reassurance && whole().includes(brief.playbook.reassurance)) st.reassured = true;
       } else {
-        note = `stopped by the playbook: ${play.flags.map((f) => f.message).join("; ")}`;
-        const wording = play.flags.some((f) => f.code === "promise_wording" || f.code === "reassurance_twice");
-        checked = { ok: true, flags: [], text: wording ? FALLBACK_LINE : play.flags.some((f) => f.code === "offer_after_no") ? BUYING_LINES.afterNo : "Let me stay with what's in your report. What would you like to hear more about?" };
+        note = `stopped by the playbook: ${flags.map((f) => f.message).join("; ")}`;
+        const wording = flags.some((f) => f.code === "promise_wording" || f.code === "reassurance_twice");
+        checked = { ok: true, flags: [], text: wording ? FALLBACK_LINE : flags.some((f) => f.code === "offer_after_no") ? BUYING_LINES.afterNo : "Let me stay with what's in your report. What would you like to hear more about?" };
+        fixedPart = "";
       }
     } else if (!checked.ok) {
       note = `stopped before it was spoken: ${checked.flags.map((f) => f.message).join("; ")}`;
+      if (fixedPart) checked = { ...checked, text: "" };
     }
+    if (fixedPart) st.fixedSaid = [...new Set([...st.fixedSaid, ...keys])];
     // As in the engine: "he'll call you" is said only once the caller has asked for that call. Otherwise it becomes the question.
     if (!note && checked.ok && !leaving && !st.callback && promisesCall(checked.text)) {
       note = "stopped: a call back is promised only after the caller has asked for one";
@@ -192,11 +208,25 @@ async function main() {
     }
     if (note) console.log(`\n[${note}]\n[the model wrote: ${turn.say}]`);
     st.unclear = /\b(say (it|that) again|repeat that|didn'?t (quite )?catch|missed that)\b/i.test(checked.text) ? st.unclear + 1 : 0;
-    console.log(`\nAssistant: ${checked.text}\n[${turn.action} · ${marks}${sends ? ` · ${sends}` : ""} · ${ms} ms]\n`);
-    transcript.push({ role: "agent", text: checked.text, fixed: !!note });
+    const spokenLine = whole();
+    console.log(`\nAssistant: ${spokenLine}\n[${turn.action} · ${marks}${fixedPart ? ` · fixed lines: ${keys.join(", ")}` : ""}${sends ? ` · ${sends}` : ""} · ${ms} ms]\n`);
+    transcript.push({ role: "agent", text: spokenLine, fixed: false });
     if (["end_call", "do_not_call", "do_not_contact", "wrong_number", "voicemail"].includes(turn.action)) break;
   }
   rl.close();
+
+  // What happens after every real call: the transcript is read against the brief, sentence by sentence.
+  if (transcript.some((t) => t.role === "caller")) {
+    console.log("\nAfter-call review (as after a real call):");
+    try {
+      const { review } = await claudeReviewer(brief, transcript);
+      console.log(`  Summary: ${review.summary}`);
+      if (review.unsupported.length) for (const u of review.unsupported) console.log(`  NOT SUPPORTED: "${u.said}"\n    ${u.issue}`);
+      else console.log("  Nothing the assistant said was found unsupported.");
+    } catch (e) {
+      console.log(`  The review could not be run: ${(e as Error).message}`);
+    }
+  }
 }
 
 main()
