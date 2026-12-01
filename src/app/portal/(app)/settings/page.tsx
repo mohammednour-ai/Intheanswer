@@ -66,6 +66,9 @@ export default async function SettingsPage(props: PageProps<"/portal/settings">)
   return (
     <div className="stack">
       <h1>Settings</h1>
+      <p className="small" style={{ margin: 0 }}>
+        <a href="/portal/settings/optouts">Crawler opt-outs</a>: sites that asked our crawler to stay away, what that stops, and how one is lifted.
+      </p>
 
       <section className="card stack" aria-labelledby="kill-h">
         <h2 id="kill-h">Kill switch</h2>

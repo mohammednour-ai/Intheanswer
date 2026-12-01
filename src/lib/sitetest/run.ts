@@ -3,6 +3,7 @@ import type { JobContext } from "../jobs/queue";
 import { PermanentJobError } from "../jobs/queue";
 import { register } from "../jobs/handlers";
 import { fetchPage, probeUrl, siteDomain } from "../adapters/http";
+import { isOptedOut } from "../adapters/optout";
 import { getSettings } from "../settings";
 import { crawlSite, type Crawl } from "./crawl";
 import {
@@ -31,6 +32,10 @@ export interface SiteTestOutput {
 }
 
 export async function runSiteTest(website: string, opts: { cap: number; cacheDays: number; withBrowser?: boolean; withSpeed?: boolean }): Promise<SiteTestOutput> {
+  // A site that opted out of our crawler is not tested at all. The page fetcher refuses it too, but the
+  // browser and speed checks below open pages themselves, so the refusal stands here, before any of them.
+  // Not retried: an opt-out is not a failure that passes.
+  if (await isOptedOut(website)) throw new PermanentJobError("the site opted out of our crawler: nothing is read or tested");
   const notes: string[] = [];
   const crawl = await crawlSite(website, opts.cap);
   const domain = siteDomain(website);

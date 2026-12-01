@@ -18,7 +18,8 @@ import { isOptedOut } from "./optout";
  */
 export const USER_AGENT = "InTheAnswerBot/1.0 (+https://intheanswer.ca/bot)";
 export const BOT_TOKEN = "InTheAnswerBot";
-const MIN_GAP_MS = 2500;
+/** At least this long between two requests to one site. The crawler page (/bot) states it. */
+export const MIN_GAP_MS = 2500;
 const CACHE_DAYS = 7;
 const MAX_BYTES = 3_000_000;
 const TIMEOUT_MS = 20_000;

@@ -40,7 +40,10 @@ export function normalize(u: string): string {
   return `${x.protocol}//${x.hostname.replace(/^www\./, "")}${p}${x.search}`;
 }
 
-export async function crawlSite(website: string, cap = 40): Promise<Crawl> {
+/** Pages read of one site when no other cap is set (app_settings.crawl_page_cap starts at the same number). */
+export const DEFAULT_PAGE_CAP = 40;
+
+export async function crawlSite(website: string, cap = DEFAULT_PAGE_CAP): Promise<Crawl> {
   const domain = siteDomain(website);
   const origin = new URL(website).origin;
   const robots = await getRobots(origin);

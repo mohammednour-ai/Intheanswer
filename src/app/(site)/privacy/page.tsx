@@ -25,6 +25,7 @@ export default function Privacy() {
         <li><strong>Report views.</strong> Whether a report link was opened, and a count. No advertising trackers.</li>
         <li><strong>What you send us.</strong> Replies, forms you complete, and details needed to deliver a paid service. Card payments are handled by Stripe; we do not see or store card numbers.</li>
         <li><strong>&ldquo;Email me my results&rdquo;.</strong> When you use that form on a results page, we keep the email address you typed, your clinic, the wording you were shown, whether you ticked the updates box, the time, your IP address and the page address, as our record of what you asked for and agreed to.</li>
+        <li><strong>The crawler opt-out form.</strong> When you use the form on our <Link href="/bot">crawler page</Link>, we keep the website address, the email address if you gave one, your IP address and the time, so that we know who asked and the opt-out keeps working.</li>
       </ul>
       <p>Our free test, our reports and our calls with clinics do not collect patient information. If we run an AI receptionist for a client clinic, the patient messages and bookings it takes are that clinic&apos;s records: we handle them for the clinic under a written agreement with it, only through privacy-compliant tools, and use them for nothing else. If you connect your Google Business Profile as a client, we read your own reviews to count them and summarise themes; we do not store review text, reviewer names or any health detail.</p>
 
