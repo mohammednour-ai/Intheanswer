@@ -128,7 +128,22 @@ class LightSession implements BrowserSession {
       const tag = (el.prop("tagName") ?? "").toLowerCase();
       return tag === "textarea" ? "textarea" : tag === "select" ? "select" : (el.attr("type") ?? "text").toLowerCase();
     };
-    const fieldOf = (el: El): RawField => ({ type: typeOf(el), name: (el.attr("name") ?? "").slice(0, 60), label: fieldLabel(el).slice(0, 80) });
+    const fieldOf = (el: El): RawField => {
+      const f: RawField = { type: typeOf(el), name: (el.attr("name") ?? "").slice(0, 60), label: fieldLabel(el).slice(0, 80) };
+      if (typeOf(el) === "select") f.options = el.find("option").toArray().slice(0, 15).map((o) => clean($(o).text()).slice(0, 60)).filter(Boolean);
+      return f;
+    };
+    // the heading a form sits under: its own legend or heading, else the nearest heading above it
+    const headingOf = (f: El): string => {
+      const own = f.find("legend, h1, h2, h3, h4").first();
+      if (own.length) return clean(own.text()).slice(0, 120);
+      let n = f;
+      for (let up = 0; up < 4 && n.length; up++, n = n.parent() as El) {
+        const above = n.prevAll("h1, h2, h3, h4").first();
+        if (above.length) return clean(above.text()).slice(0, 120);
+      }
+      return clean(f.attr("aria-label")).slice(0, 120);
+    };
     const isField = (el: El) => !NOT_FIELDS.has(typeOf(el)) && !hidden(el) && !el.closest('[aria-hidden="true"]').length;
     const each = (sel: string) => $(sel).toArray().map((n) => $(n));
 
@@ -140,6 +155,7 @@ class LightSession implements BrowserSession {
         index, frame: 0, method: (f.attr("method") ?? "get").toLowerCase(), action: f.attr("action") ? new URL(f.attr("action")!, this.url).toString() : null,
         fields: f.find("input, textarea, select").toArray().map((x) => $(x)).filter(isField).map(fieldOf),
         submitLabel: sub.length ? labelOf(sub).slice(0, 80) : "", text: clean(f.text()).slice(0, 400), hint: hintOf(f) + (f.attr("role") === "search" ? " search" : ""),
+        heading: headingOf(f),
       };
     });
     const looseFields = each("input, textarea, select").filter((el) => !el.closest("form").length && isField(el)).map(fieldOf);

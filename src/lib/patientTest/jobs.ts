@@ -4,7 +4,7 @@ import { PermanentJobError, enqueue, type JobContext } from "../jobs/queue";
 import { siteKey } from "./classify";
 import { runPatientTest } from "./runner";
 import { defaultTask, getTask } from "./tasks";
-import { OUTCOME_PHRASE, type RunResult } from "./types";
+import { outcomeText, type RunResult } from "./types";
 
 /**
  * The job that runs one AI Patient Test: `patient_test_run`.
@@ -16,7 +16,8 @@ import { OUTCOME_PHRASE, type RunResult } from "./types";
  * The rules that decide whether a run may start are inside the runner, not
  * here, so this job cannot get around them: while the line is off, in test
  * mode for any site that is not a test site, within 30 days of the last run,
- * or over the monthly spend cap, the run is refused and the job says why.
+ * (but for the one retry a week after a site error or a timeout), or over the
+ * monthly spend cap, the run is refused and the job says why.
  * A refusal is a result, not a failure: nothing is retried.
  */
 
@@ -31,7 +32,8 @@ export function summarize(r: RunResult) {
   return {
     runId: r.runId,
     status: r.status,
-    outcome: r.outcome ? OUTCOME_PHRASE[r.outcome] : null,
+    outcome: r.outcome ? outcomeText(r.outcome, r.steps.length) : null,
+    reasonKind: r.reasonKind,
     reason: r.reason,
     steps: r.steps.length,
     seconds: Math.round(r.durationMs / 1000),

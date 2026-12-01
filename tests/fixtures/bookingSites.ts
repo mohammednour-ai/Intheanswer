@@ -230,3 +230,93 @@ export const linksOutSite = (bookUrl: string, otherUrl: string) =>
     "/services": html("Services", "<p>Cleanings.</p>"),
     "/about": html("About", "<p>About.</p>"),
   });
+
+// ---------------------------------------------------------------------------
+// Sites for the owner's decisions of 30 November 2026
+// ---------------------------------------------------------------------------
+
+/** A clinic whose only online route is a general contact form, on its contact page. No phone number anywhere. */
+export const contactFormSite = () =>
+  startSite("contact-form", {
+    "/": html("Maple Test Dental", `<p>Welcome to our office.</p><p><a href="/contact">Contact</a></p>`),
+    "/contact": html("Contact us", `
+<h2>Send us a message</h2>
+<form method="post" action="/send">
+  <label>Name <input type="text" name="name"></label>
+  <label>Email <input type="email" name="email"></label>
+  <label>Message <textarea name="message"></textarea></label>
+  <button type="submit">Send</button>
+</form>`),
+    "/services": html("Services", "<p>Cleanings.</p>"),
+    "/about": html("About", "<p>About.</p>"),
+  });
+
+/** A patient portal that shows booking without a login: the portal page links to a calendar. */
+export const portalOpenSite = () =>
+  startSite("portal-open", {
+    "/": html("Maple Test Dental", `<p><a href="/portal">Patient portal</a></p><p><a href="/staff">Staff login</a> · <a href="/login">Log in</a></p>`),
+    "/portal": html("Patient portal", `<p>Welcome to the patient portal. No account is needed to see our times.</p><p><a href="/portal/times">See open times</a></p>
+<p><a href="/portal/register">Register</a></p>`),
+    "/portal/times": BOOKING_PAGE,
+    "/services": html("Services", "<p>Cleanings.</p>"),
+    "/about": html("About", "<p>About.</p>"),
+  });
+
+/** A patient portal that asks for a login before anything else. */
+export const portalLoginSite = () =>
+  startSite("portal-login", {
+    "/": html("Maple Test Dental", `<p>Book through the <a href="/portal">patient portal</a>.</p><p><a href="/staff">Staff login</a> · <a href="/login">Log in</a></p>`),
+    "/portal": html("Patient portal", `<p>Sign in to see your appointments.</p>
+<form method="post" action="/session"><label>Email <input type="email" name="email"></label><label>Password <input type="password" name="password"></label><button type="submit">Sign in</button></form>
+<p><a href="/portal/register">Create an account</a></p>`),
+    "/services": html("Services", "<p>Cleanings.</p>"),
+    "/about": html("About", "<p>About.</p>"),
+  });
+
+/** The only booking control says a login is needed. It is never pressed. */
+export const loginToBookSite = () =>
+  startSite("login-to-book", {
+    "/": html("Maple Test Dental", `<p>Welcome to our office.</p><p><a href="/login">Log in to book</a></p>`),
+    "/services": html("Services", "<p>Cleanings.</p>"),
+    "/about": html("About", "<p>About.</p>"),
+  });
+
+/** A request form whose last step is guarded by a CAPTCHA. The form is visible: the CAPTCHA is not a bot check. */
+export const captchaOnFormSite = () =>
+  startSite("captcha-on-form", {
+    "/": html("Maple Test Dental", `<p><a href="/request">Request an appointment</a></p>`),
+    "/request": html("Request an appointment", `
+<form method="post" action="/send">
+  <label>Name <input type="text" name="name"></label>
+  <label>Phone <input type="tel" name="phone"></label>
+  <div class="g-recaptcha" data-sitekey="test"><iframe src="https://www.google.com/recaptcha/api2/bframe?k=test" title="reCAPTCHA"></iframe><p>I'm not a robot</p></div>
+  <button type="submit">Send request</button>
+</form>`),
+    "/services": html("Services", "<p>Cleanings.</p>"),
+    "/about": html("About", "<p>About.</p>"),
+  });
+
+/** More booking links than a short run can open. Each leads to a page with nothing on it. */
+export const manyBookingLinksSite = () => {
+  const names = ["cleaning", "whitening", "fillings", "braces", "implants", "checkup"];
+  const pages: Record<string, Page> = {
+    "/": html("Maple Test Dental", names.map((n) => `<p><a href="/book-${n}">Book a ${n} appointment</a></p>`).join("")),
+    "/services": html("Services", "<p>Cleanings.</p>"),
+    "/about": html("About", "<p>About.</p>"),
+  };
+  for (const n of names) pages[`/book-${n}`] = html(`About ${n}`, `<p>We offer ${n}. Ask us at your next visit.</p>`);
+  return startSite("many-booking-links", pages);
+};
+
+/** Nothing to book with, and a contact page with only a street address on it. */
+export const nothingWithContactSite = () =>
+  startSite("nothing-with-contact", {
+    "/": html("Maple Test Dental", `<p>Welcome to our office.</p><p><a href="/contact">Contact</a> · <a href="/new-patients">New patients</a></p>`),
+    "/contact": html("Find us", "<p>We are at 1 Example Street, Barrie.</p>"),
+    "/new-patients": html("New patients", "<p>We welcome new patients of all ages.</p>"),
+    "/services": html("Services", "<p>Cleanings.</p>"),
+    "/about": html("About", "<p>About.</p>"),
+  });
+
+/** A site that answers every page with a server error. */
+export const brokenSite = () => startSite("broken", { "/": { status: 500, body: html("Error", "<p>Something went wrong.</p>") } });

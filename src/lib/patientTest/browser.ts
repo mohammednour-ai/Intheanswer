@@ -102,7 +102,23 @@ export const DESCRIBE_JS = `((frameIndex, formOffset) => {
   };
   const NOT_FIELDS = ["hidden", "submit", "button", "image", "reset"];
   const typeOf = (el) => el.tagName === "TEXTAREA" ? "textarea" : el.tagName === "SELECT" ? "select" : (el.getAttribute("type") || "text").toLowerCase();
-  const fieldOf = (el) => ({ type: typeOf(el), name: (el.getAttribute("name") || "").slice(0, 60), label: fieldLabel(el).slice(0, 80) });
+  const fieldOf = (el) => {
+    const f = { type: typeOf(el), name: (el.getAttribute("name") || "").slice(0, 60), label: fieldLabel(el).slice(0, 80) };
+    if (el.tagName === "SELECT") f.options = Array.from(el.options).slice(0, 15).map((o) => clean(o.text).slice(0, 60)).filter(Boolean);
+    return f;
+  };
+  // the heading a form sits under: its own legend or heading, else the nearest heading above it
+  const headingOf = (f) => {
+    const own = f.querySelector("legend, h1, h2, h3, h4");
+    if (own) return clean(own.innerText).slice(0, 120);
+    let n = f;
+    for (let up = 0; up < 4 && n; up++, n = n.parentElement) {
+      for (let p = n.previousElementSibling; p; p = p.previousElementSibling) {
+        if (/^H[1-4]$/.test(p.tagName)) return clean(p.innerText).slice(0, 120);
+      }
+    }
+    return clean(f.getAttribute("aria-label") || "").slice(0, 120);
+  };
   // a field kept out of sight of people (a trap for bots) is not one a person fills
   const isField = (el) => NOT_FIELDS.indexOf(typeOf(el)) < 0 && visible(el) && !el.closest('[aria-hidden="true"]');
   const allForms = Array.from(document.forms);
@@ -112,7 +128,7 @@ export const DESCRIBE_JS = `((frameIndex, formOffset) => {
       index: formOffset + i, frame: frameIndex, method: (f.getAttribute("method") || "get").toLowerCase(), action: f.action || null,
       fields: Array.from(f.querySelectorAll("input, textarea, select")).filter(isField).map(fieldOf),
       submitLabel: sub ? labelOf(sub).slice(0, 80) : "", text: clean(f.innerText).slice(0, 400),
-      hint: hintOf(f) + (f.getAttribute("role") === "search" ? " search" : ""),
+      hint: hintOf(f) + (f.getAttribute("role") === "search" ? " search" : ""), heading: headingOf(f),
     };
   });
   const looseFields = Array.from(document.querySelectorAll("input, textarea, select")).filter((el) => !el.closest("form") && isField(el)).map(fieldOf);

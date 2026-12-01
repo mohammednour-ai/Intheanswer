@@ -4,7 +4,7 @@ import { getSettings, type AppSettings } from "../settings";
 import { localDate, torontoToUtc } from "../time";
 import { siteKey } from "./classify";
 import { TEST_MODE_HOSTS } from "./policy";
-import type { Limits } from "./types";
+import { RETRY_AFTER_DAYS, RETRY_KINDS, type Limits, type ReasonKind } from "./types";
 
 /**
  * The rules that decide whether a run may start at all. They are checked
@@ -51,12 +51,24 @@ export async function preflight(input: { website: string; clinicId: string | nul
 
   if (input.clinicId) {
     // One run per clinic per 30 days. Any run that reached the site counts, whatever came of it.
+    // One exception (owner, 30 November 2026): a run that could not be completed because the site did not
+    // load or took too long may be tried again once, at least 7 days later. Nothing else runs sooner.
     const since = new Date(now.getTime() - input.limits.repeatDays * 86400e3);
-    const [last] = await sql<{ started_at: Date }[]>`
-      select started_at from patient_test_runs
+    const recent = await sql<{ started_at: Date; status: string; reason_kind: string | null }[]>`
+      select started_at, status, reason_kind from patient_test_runs
       where (clinic_id = ${input.clinicId} or (domain = ${key} and clinic_id is not null)) and started_at > ${since}
-      order by started_at desc limit 1`;
-    if (last) return { ok: false, reason: `already run on ${localDate(last.started_at)}: one run per clinic every ${input.limits.repeatDays} days` };
+      order by started_at desc`;
+    const last = recent[0];
+    if (last) {
+      const retryable = last.status === "inconclusive" && RETRY_KINDS.includes(last.reason_kind as ReasonKind);
+      const oldEnough = now.getTime() - last.started_at.getTime() >= RETRY_AFTER_DAYS * 86400e3;
+      const isTheRetry = retryable && recent.length === 1 && oldEnough; // one retry in the window, not a second
+      if (!isTheRetry) {
+        const why = retryable && recent.length === 1 ? `: it may be tried again once, ${RETRY_AFTER_DAYS} days after that run`
+          : retryable ? ": the one retry has been used" : "";
+        return { ok: false, reason: `already run on ${localDate(last.started_at)}: one run per clinic every ${input.limits.repeatDays} days${why}` };
+      }
+    }
   }
 
   const cap = Number(s.patient_test_monthly_cap_usd ?? 0);

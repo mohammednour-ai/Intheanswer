@@ -8,28 +8,58 @@
  * picture files.
  */
 
-/** The one neutral outcome of a run. */
-export type Outcome = "booking_step" | "request_form" | "phone_only" | "no_way";
-export const OUTCOMES: Outcome[] = ["booking_step", "request_form", "phone_only", "no_way"];
+/**
+ * The one neutral outcome of a run (owner's decision of 30 November 2026), from
+ * the most favourable to the clinic to the least. A run's outcome is the most
+ * favourable thing actually seen on the pages it opened; a page that could be
+ * read two ways gets the more favourable reading.
+ */
+export type Outcome = "booking_step" | "request_form" | "needs_login" | "phone_or_contact" | "no_way";
+export const OUTCOMES: Outcome[] = ["booking_step", "request_form", "needs_login", "phone_or_contact", "no_way"];
 
-/** The owner's four phrases, word for word. */
+/** The owner's five phrases, word for word. */
 export const OUTCOME_PHRASE: Record<Outcome, string> = {
   booking_step: "Reached the booking step",
   request_form: "Reached a request form",
-  phone_only: "Phone only",
+  needs_login: "Booking needs a login",
+  phone_or_contact: "Phone or contact form only",
   no_way: "Found no way to book",
 };
 
+/** The outcome as a clip or a page states it. "Found no way to book" always says how far the agent looked. */
+export function outcomeText(outcome: Outcome, pages: number): string {
+  return outcome === "no_way" ? `${OUTCOME_PHRASE.no_way} within ${pages} ${pages === 1 ? "page" : "pages"}` : OUTCOME_PHRASE[outcome];
+}
+
 /**
  * How a run ended.
- *   done          it has an outcome
- *   stopped       a login or a human check stood in the way: a blocker is stored, no outcome is stated
- *   inconclusive  nothing may be concluded (the site did not load, or a request we cancelled may have hidden a booking tool)
+ *   done          it has an outcome: the run is conclusive
+ *   inconclusive  nothing may be concluded; `reasonKind` says why
  *   not_allowed   robots.txt keeps our crawler off the start page: nothing was opened
  *   failed        an error on our side
  *   refused       a rule stopped it before anything was requested (switch off, test mode, opt-out, 30 days, spend cap): no run is stored
  */
-export type RunStatus = "done" | "stopped" | "inconclusive" | "not_allowed" | "failed" | "refused";
+export type RunStatus = "done" | "inconclusive" | "not_allowed" | "failed" | "refused";
+
+/**
+ * Why a run is inconclusive, and the words for the clinic's own page
+ * ("We could not complete the booking test on [date]: [reason].").
+ */
+export const INCONCLUSIVE_REASON = {
+  bot_check: "stopped by a bot check",
+  site_error: "the site did not load",
+  timeout: "the site took too long to answer",
+  ran_out_of_time: "ran out of time",
+  sends_data: "part of the site works only by sending data, and our agent sends nothing",
+  blocked_link: "a booking link leads somewhere our agent may not go",
+  model: "an error on our side",
+} as const;
+export type ReasonKind = keyof typeof INCONCLUSIVE_REASON;
+export const REASON_KINDS = Object.keys(INCONCLUSIVE_REASON) as ReasonKind[];
+
+/** The kinds a second try may fix. One retry after 7 days is allowed for these, and for nothing else. */
+export const RETRY_KINDS: ReasonKind[] = ["site_error", "timeout"];
+export const RETRY_AFTER_DAYS = 7;
 
 export interface PatientTask {
   id: string;
@@ -48,6 +78,11 @@ export interface Step {
   action: "open" | "follow" | "press";
   /** The words on the control that was pressed. */
   pressed: string | null;
+  /**
+   * Who chose this step: the agent (the model picked it from the list), or the program (the start
+   * page, or a page every run must check that the agent had not opened).
+   */
+  chosenBy: "agent" | "program";
   /** Storage reference of the JPEG taken at this step, when one could be taken. */
   screenshot: string | null;
   /** Milliseconds since the run started. */
@@ -58,19 +93,19 @@ export interface Step {
 /** Something that stopped or slowed the agent. The kinds are fixed, and so is the sentence for each. */
 export const BLOCKER_TEXT = {
   login_required: "Booking asks for an account or a login before any times are shown.",
-  human_check: "A check that the visitor is a person stopped the agent.",
+  bot_check: "A check that the visitor is a person stood before the booking path.",
   robots_disallowed: "The site's robots.txt does not allow our crawler on a page on the way to booking, so the agent did not open it.",
   provider_disallows_crawlers: "The booking provider's robots.txt does not allow crawlers, so the agent did not open the booking page.",
   provider_opted_out: "The booking page is on a site that asked our crawler to stay away, so the agent did not open it.",
   leaves_site: "A booking control leads to another site that the agent may not open.",
-  phone_only: "The site gives a phone number for booking and no way to book online.",
+  phone_or_contact: "The site gives a phone number or a general contact form, and no way to book or to ask for a time online.",
   form_only: "The only way to ask for an appointment online is a form to fill in and send.",
   download_form: "A form for patients is a file to download, not a page.",
   no_booking_control: "The agent found no link or button about booking or appointments on the pages it opened.",
   page_error: "A page on the way did not load.",
   sends_data: "A page tried to send data. The agent sends nothing, so that request was cancelled.",
-  time_limit: "The agent used all of its time before it found a way to book.",
-  page_limit: "The agent opened as many pages as it may before it found a way to book.",
+  time_limit: "The agent used all of its time.",
+  page_limit: "The agent opened as many pages as it may.",
 } as const;
 export type BlockerKind = keyof typeof BLOCKER_TEXT;
 
@@ -111,11 +146,27 @@ export interface Frame {
   file: string;
 }
 
+/**
+ * A page or control every run must check before it may say "phone or contact form only" or "found
+ * no way to book": the contact page, and every link or button whose words mention booking, an
+ * appointment, a schedule, a request, new patients or the patient portal.
+ */
+export interface MustCheck {
+  label: string;
+  /** Why it is on the list. */
+  why: "booking" | "contact" | "portal";
+  /** opened: the agent or the program opened or pressed it. refused: our rules kept the agent out. pending: a limit ended the run first. */
+  state: "opened" | "refused" | "pending";
+  by: "agent" | "program" | null;
+}
+
 export interface RunResult {
   /** Null when the run was refused before it started. */
   runId: string | null;
   status: RunStatus;
   outcome: Outcome | null;
+  /** Inconclusive runs only: why. */
+  reasonKind: ReasonKind | null;
   /** Why it ended as it did, in one sentence written by the program. */
   reason: string;
   capped: "pages" | "time" | null;
@@ -128,6 +179,7 @@ export interface RunResult {
   facts: Partial<Record<FactKind, Fact>>;
   cancelled: CancelledRequest[];
   frames: Frame[];
+  mustCheck: MustCheck[];
   pages: number;
   durationMs: number;
   costUsd: number;

@@ -7,7 +7,8 @@
  *
  * Test mode is the only mode there is: the agent opens intheanswer.ca, or one of
  * the invented clinic sites this script starts on this machine with --site
- * (calendar, form, phone, nothing, login, trap, provider). Any other address is
+ * (calendar, form, contact, phone, nothing, login, portal, portal-login, botcheck,
+ * trap, provider). Any other address is
  * refused before anything is requested from it.
  *
  * It uses the database named in DATABASE_URL (the switch and the limits are
@@ -22,7 +23,8 @@ import path from "node:path";
 import { closeDb } from "../src/lib/db";
 import { runPatientTest } from "../src/lib/patientTest/runner";
 import { defaultTask, getTask } from "../src/lib/patientTest/tasks";
-import { OUTCOME_PHRASE } from "../src/lib/patientTest/types";
+import { couldNotCompleteLine } from "../src/lib/patientTest/status";
+import { outcomeText } from "../src/lib/patientTest/types";
 import * as sites from "../tests/fixtures/bookingSites";
 import type { Site } from "../tests/fixtures/bookingSites";
 
@@ -51,8 +53,9 @@ async function startSites(name: string): Promise<{ start: Site; all: Site[] }> {
   }
   const make: Record<string, () => Promise<Site>> = {
     calendar: sites.calendarSite, form: sites.formSite, phone: sites.phoneSite, nothing: sites.nothingSite, login: sites.loginSite, trap: sites.trapSite,
+    contact: sites.contactFormSite, portal: sites.portalOpenSite, "portal-login": sites.portalLoginSite, botcheck: sites.humanCheckSite,
   };
-  if (!make[name]) throw new Error(`no test site "${name}": choose calendar, form, phone, nothing, login, trap or provider`);
+  if (!make[name]) throw new Error(`no test site "${name}": choose ${Object.keys(make).join(", ")} or provider`);
   const s = await make[name]();
   return { start: s, all: [s] };
 }
@@ -77,11 +80,17 @@ async function main() {
         },
       },
     );
-    console.log(`Result: ${r.status}${r.outcome ? `: ${OUTCOME_PHRASE[r.outcome]}` : ""}`);
+    console.log(`Result: ${r.status}${r.outcome ? `: ${outcomeText(r.outcome, r.steps.length)}` : r.reasonKind ? ` (${r.reasonKind})` : ""}`);
+    const line = r.runId ? couldNotCompleteLine({ status: r.status, reasonKind: r.reasonKind, startedAt: new Date() }) : null;
+    if (line) console.log(`Page:   ${line}`);
     console.log(`Why:    ${r.reason}`);
     if (r.status === "refused") return;
     console.log(`\nSteps (${r.steps.length}, ${Math.round(r.durationMs / 1000)} s${r.capped ? `, ended at the ${r.capped} limit` : ""}):`);
-    for (const s of r.steps) console.log(`  ${s.n}. ${s.caption}  ${s.url}  [${(s.atMs / 1000).toFixed(1)} s${s.httpStatus ? `, HTTP ${s.httpStatus}` : ""}]`);
+    for (const s of r.steps) console.log(`  ${s.n}. ${s.caption}  ${s.url}  [${s.chosenBy}, ${(s.atMs / 1000).toFixed(1)} s${s.httpStatus ? `, HTTP ${s.httpStatus}` : ""}]`);
+    if (r.mustCheck.length) {
+      console.log("\nWhat every run must check:");
+      for (const m of r.mustCheck) console.log(`  - "${m.label}" (${m.why}): ${m.state}${m.by ? ` by the ${m.by}` : ""}`);
+    }
     if (r.blockers.length) {
       console.log("\nBlockers:");
       for (const b of r.blockers) console.log(`  - (${b.kind}, step ${b.stepN}) ${b.text}\n      evidence: ${b.evidence}`);
