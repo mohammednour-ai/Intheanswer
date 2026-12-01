@@ -6,7 +6,7 @@ import { effectiveDryRun, getSettings } from "../settings";
 import { getFile } from "../storage";
 import { unsubscribeToken, unsubscribeUrl } from "../tokens";
 import { fromHeader, mail } from "../adapters/mail";
-import { checkSend, COLD_TYPES } from "./rules";
+import { checkSend, COLD_TYPES, RESULTS_TYPES } from "./rules";
 import { ALWAYS_AUTO } from "./modes";
 import { queueMessage, signature } from "./outbox";
 import { addBusinessDays, localDate } from "../time";
@@ -53,7 +53,7 @@ export function identificationProblems(type: string, body: string): string[] {
   const has = (s: string) => body.toLowerCase().includes(s.toLowerCase());
   if (!has(o.businessName)) problems.push("the sender's business name is missing");
   if (!has(o.mailingAddress)) problems.push("the mailing address is missing");
-  if (COLD_TYPES.has(type) || type === "self_serve_teaser") {
+  if (COLD_TYPES.has(type) || type === "self_serve_teaser" || RESULTS_TYPES.has(type)) {
     if (!/\/unsubscribe\//.test(body)) problems.push("the unsubscribe link is missing");
   }
   return problems;

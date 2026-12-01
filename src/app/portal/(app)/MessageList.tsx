@@ -14,6 +14,9 @@ const TYPE_LABEL: Record<string, string> = {
   final_files: "Final files",
   self_serve_teaser: "Self-serve teaser",
   requested_on_call: "Asked for on a call",
+  results_link: "Link asked for on a results page",
+  updates_confirmation: "Confirmation of updates",
+  consented_update: "Update (agreed to)",
 };
 
 export function typeLabel(t: string) {

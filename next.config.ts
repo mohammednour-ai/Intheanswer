@@ -15,8 +15,10 @@ const SECURITY_HEADERS = [
 /**
  * Report pages (/r/<token>) are a single self-contained document: inline
  * styles, fonts and images embedded as data: URIs, inline SVG, ordinary links.
- * No scripts, no forms, nothing loaded from anywhere. The policy allows
- * exactly that, so injected markup could not run or load anything.
+ * No scripts, nothing loaded from anywhere. The policy allows exactly that, so
+ * injected markup could not run or load anything. One form is on the page: the
+ * "Email me my results" block (src/lib/emails/resultsEmail.ts), which posts to
+ * /r/<token>/email. So a form may post to this site and nowhere else.
  * The PDF download (/r/<token>/pdf) is not HTML and keeps the general headers.
  */
 const REPORT_CSP = [
@@ -25,7 +27,7 @@ const REPORT_CSP = [
   "font-src data:",
   "img-src data:",
   "base-uri 'none'",
-  "form-action 'none'",
+  "form-action 'self'",
   "frame-ancestors 'self'",
 ].join("; ");
 

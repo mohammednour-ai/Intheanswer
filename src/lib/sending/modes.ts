@@ -13,7 +13,10 @@ import type { Sql } from "../db";
  * - The verification gate runs in both modes; a flagged item is held either way.
  */
 
-export const ALWAYS_AUTO = new Set(["payment_receipt", "unsubscribe_confirmation", "owner_digest", "owner_alert", "requested_on_call"]);
+// results_link and updates_confirmation: what a visitor asked for under a results page, in fixed
+// wording (src/lib/emails/resultsEmail.ts). A later update (consented_update) is not here: it has no
+// switch of its own, so it waits for the owner like any type without one.
+export const ALWAYS_AUTO = new Set(["payment_receipt", "unsubscribe_confirmation", "owner_digest", "owner_alert", "requested_on_call", "results_link", "updates_confirmation"]);
 
 /** Types that are governed by another type's switch. */
 const MODE_ALIAS: Record<string, string> = {
