@@ -1,6 +1,6 @@
 import type { PatientJourney } from "@/lib/patientTest/journey";
 import { outcomeMarkSvg } from "@/lib/patientTest/marks";
-import { OUTCOME_WORDS, longDate } from "@/lib/patientTest/words";
+import { longDate, outcomeText } from "@/lib/patientTest/words";
 import c from "./clip.module.css";
 
 /**
@@ -24,7 +24,7 @@ export function BeforeAfter({ before, after }: { before: PatientJourney; after: 
             <span className={c.rowValue}>
               <span className={c.resultLine}>
                 <span dangerouslySetInnerHTML={{ __html: outcomeMarkSvg(j.outcome, j.steps.length, { height: 24, slots }) }} />
-                <strong>{OUTCOME_WORDS[j.outcome]}</strong>
+                <strong>{outcomeText(j.outcome, j.pages)}</strong>
               </span>
               <span className={c.rowSub}>{j.steps.length} {j.steps.length === 1 ? "step" : "steps"}{j.blockers[0] ? `. Stood in the way: ${j.blockers[0].text}` : ""}</span>
             </span>

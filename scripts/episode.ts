@@ -5,11 +5,19 @@
  *
  *   npx tsx --env-file-if-exists=.env.local scripts/episode.ts <counts.json> <out-dir>
  *   npx tsx --env-file-if-exists=.env.local scripts/episode.ts --sample <out-dir>
+ *   npx tsx --env-file-if-exists=.env.local scripts/episode.ts --sample <out-dir> --stills
+ *
+ * --stills writes the poster, the caption and a few still frames of each format
+ * (v-<second>.jpg, sq-<second>.jpg) and no video: enough to look at a change
+ * without the minutes a video takes, and without ffmpeg.
  *
  * Input: one EpisodeCounts (src/lib/patientTest/journey.ts) as JSON: real counts
  * from one run of one task in one city. A pure renderer: it writes
  * vertical.mp4, square.mp4, poster.jpg and caption.txt and touches nothing else.
  * The build session stores, reviews and publishes the result.
+ *
+ * The counts scene shows the five outcomes of the clinics that got a result, and
+ * under them how many clinics could not be tested.
  *
  * It refuses (exit 1) when any text would contain a clinic name from the run or
  * an AI product or company name, or when the counts do not add up. Invented
@@ -91,15 +99,16 @@ body{width:${W}px;height:${H}px;background:${BRAND.ink};color:#fff;font-family:I
 .ptr{position:absolute;width:${v ? 56 : 48}px;height:${v ? 56 : 48}px;z-index:4;opacity:0}
 .ring{position:absolute;width:90px;height:90px;border-radius:50%;border:4px solid ${BRAND.blueOnDark};opacity:0;z-index:3}
 .stop{font-size:${v ? 44 : 34}px;line-height:1.3;font-weight:600;text-align:center;max-width:900px;opacity:0}
-#s4{gap:${v ? 44 : 22}px}
-#s4 .head{font-size:${v ? 88 : 64}px}
-.row{display:flex;flex-direction:column;gap:${v ? 14 : 10}px;opacity:0}
-.rowTop{display:flex;align-items:center;gap:28px}
+#s4{gap:${v ? 36 : 14}px}
+#s4 .head{font-size:${v ? 84 : 56}px}
+.row{display:flex;flex-direction:column;gap:${v ? 12 : 8}px;opacity:0}
+.rowTop{display:flex;align-items:center;gap:${v ? 28 : 22}px}
 .mk svg{display:block}
-.word{font-size:${v ? 40 : 32}px;font-weight:600;flex:1}
-.n{font-family:'Atkinson Hyperlegible Next';font-weight:800;font-size:${v ? 76 : 56}px;color:${BRAND.blueOnDark};min-width:120px;text-align:right}
-.track{height:${v ? 18 : 12}px;border-radius:9px;background:${BRAND.body2};overflow:hidden}
+.word{font-size:${v ? 38 : 28}px;font-weight:600;flex:1}
+.n{font-family:'Atkinson Hyperlegible Next';font-weight:800;font-size:${v ? 68 : 44}px;line-height:1;color:${BRAND.blueOnDark};min-width:${v ? 120 : 90}px;text-align:right}
+.track{height:${v ? 16 : 10}px;border-radius:9px;background:${BRAND.body2};overflow:hidden}
 .bar{height:100%;width:0;background:${BRAND.blueOnDark};border-radius:9px}
+.nt{font-size:${v ? 34 : 26}px;line-height:1.3;color:${BRAND.line};opacity:0}
 #s5{gap:${v ? 40 : 28}px}
 #s5 .head{font-size:${v ? 92 : 76}px}
 .url{font-family:'Atkinson Hyperlegible Next';font-weight:800;font-size:${v ? 96 : 80}px;color:${BRAND.blueOnDark};letter-spacing:-1px}
@@ -126,12 +135,13 @@ ${e.sample ? `<div class="stamp">SAMPLE · INVENTED COUNTS</div>` : ""}
   <p class="stop" id="stop">${esc(t.stopNote)}</p>
 </section>
 
-<section class="scene" id="s4"><span class="eyebrow">${esc(t.date)}</span><h2 class="head">${esc(t.countsTitle)}</h2>${rows}</section>
+<section class="scene" id="s4"><span class="eyebrow">${esc(t.date)}</span><h2 class="head">${esc(t.countsTitle)}</h2>${rows}<p class="nt" id="nt">${esc(t.notTested)}</p></section>
 
 <section class="scene" id="s5"><span class="mark5">${markSvg({ width: v ? 150 : 120, variant: "dark" })}</span><h2 class="head">${esc(t.cta)}</h2><p class="url">${esc(t.url)}</p></section>
 
 <script>
 const TASK = ${JSON.stringify(t.task)};
+const ROWS = ${t.rows.length};
 const seg = (t, a, b) => Math.min(1, Math.max(0, (t - a) / (b - a)));
 const ease = (x) => 1 - Math.pow(1 - x, 3);
 const $ = (id) => document.getElementById(id);
@@ -171,13 +181,14 @@ window.render = (t) => {
   // the reason is chosen only when the pointer presses it
   $("tgt2").classList.toggle("on", t >= 11.2);
   $("stop").style.opacity = seg(t, 12, 12.5);
-  // the counts: rows in turn, each bar drawn once
-  for (let k = 0; k < 4; k++) {
-    const a = 14.6 + k * 0.55;
+  // the counts: rows in turn, each bar drawn once; then how many could not be tested
+  for (let k = 0; k < ROWS; k++) {
+    const a = 14.6 + k * 0.45;
     $("row" + k).style.opacity = seg(t, a, a + 0.35);
     const bar = $("row" + k).querySelector(".bar");
     bar.style.width = (parseFloat(bar.dataset.w) * ease(seg(t, a + 0.1, a + 0.9))) + "%";
   }
+  $("nt").style.opacity = seg(t, 14.6 + ROWS * 0.45 + 0.3, 14.6 + ROWS * 0.45 + 0.7);
 };
 window.render(0);
 </script></body></html>`;
@@ -210,12 +221,16 @@ async function encode(frames: AsyncGenerator<Buffer>, out: string) {
   await done;
 }
 
+/** Seconds of the film worth a still: the opening, the task, the agent at work, the stop, the counts, the close. */
+const STILLS = [1.5, 5, 10, 13, 17, POSTER_T, 22.5];
+
 async function main() {
-  const [a, outDir] = process.argv.slice(2);
-  if (!a || !outDir) {
-    console.error("usage: episode.ts <counts.json | --sample> <out-dir>");
+  const [a, outDir, mode] = process.argv.slice(2);
+  if (!a || !outDir || (mode && mode !== "--stills")) {
+    console.error("usage: episode.ts <counts.json | --sample> <out-dir> [--stills]");
     process.exit(2);
   }
+  const stillsOnly = mode === "--stills";
   const e: EpisodeCounts = a === "--sample" ? SAMPLE_COUNTS : JSON.parse(fs.readFileSync(a, "utf8"));
   const problems = episodeProblems(e);
   if (problems.length) {
@@ -232,6 +247,17 @@ async function main() {
       await page.setViewport({ width: 1080, height: format === "vertical" ? 1920 : 1080, deviceScaleFactor: 1 });
       await page.setContent(html(e, format), { waitUntil: "load", timeout: 120000 });
       await page.evaluate(() => document.fonts.ready);
+      const still = async (t: number, file: string) => {
+        await page.evaluate((x) => (window as unknown as { render: (t: number) => void }).render(x), t);
+        await page.screenshot({ path: path.join(outDir, file) as `${string}.jpg`, type: "jpeg", quality: 92 });
+        console.log(path.join(outDir, file));
+      };
+      if (stillsOnly) {
+        for (const t of STILLS) await still(t, `${format === "vertical" ? "v" : "sq"}-${t}.jpg`);
+        if (format === "vertical") await still(POSTER_T, "poster.jpg");
+        await page.close();
+        continue;
+      }
       const total = FPS * SECONDS;
       async function* frames() {
         for (let f = 0; f < total; f++) {

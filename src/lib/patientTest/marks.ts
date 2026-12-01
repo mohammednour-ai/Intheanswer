@@ -2,12 +2,14 @@
  * The journey track: the mark of the AI Patient Test. One dot per step the
  * agent took, joined by a line, ending in a cap that shows the outcome in the
  * same language as the answer mark (src/app/(site)/ResultMark.tsx):
- *   filled blue   Reached the booking step
- *   outlined blue Reached a request form
- *   dashed grey   Phone only
- *   cut short     Found no way to book (the line stops at a bar, no cap)
- * Colour never carries the meaning alone: print OUTCOME_WORDS beside it, or
- * pass `label` so the word is its accessible name.
+ *   filled blue    Reached the booking step
+ *   outlined blue  Reached a request form
+ *   a padlock      Booking needs a login (the way is there, and it is closed)
+ *   dashed grey    Phone or contact form only
+ *   cut short      Found no way to book (the line stops at a bar, no cap)
+ * Colour never carries the meaning alone: every cap has its own shape, and the
+ * word is printed beside it (OUTCOME_WORDS), or passed as `label` so it is the
+ * mark's accessible name.
  *
  * An SVG string, like markSvg() in src/lib/brand.ts, so React pages, report
  * and teaser HTML and the episode videos all draw the same thing.
@@ -50,10 +52,13 @@ export function outcomeMarkSvg(outcome: Outcome, steps: number, opts: TrackOptio
   const x0 = R + 2;
   const lastX = x0 + (n - 1) * GAP;
   const capX = lastX + R + 14;
+  // The padlock sits where a cap would, in the middle of its width.
+  const lockW = 24;
+  const lockX = capX + 2;
 
   const parts: string[] = [];
-  // The line from the first dot to the cap (or to the stop bar when no way was found).
-  const lineEnd = outcome === "no_way" ? lastX + R + 12 : capX;
+  // The line from the first dot to the cap (to the padlock, or to the stop bar when no way was found).
+  const lineEnd = outcome === "no_way" ? lastX + R + 12 : outcome === "needs_login" ? lockX : capX;
   parts.push(`<line x1="${x0}" y1="${MID}" x2="${lineEnd}" y2="${MID}" stroke="${grey}" stroke-width="2"/>`);
   for (let i = 0; i < n; i++) parts.push(`<circle cx="${x0 + i * GAP}" cy="${MID}" r="${R}" fill="${grey}"/>`);
 
@@ -62,7 +67,13 @@ export function outcomeMarkSvg(outcome: Outcome, steps: number, opts: TrackOptio
     parts.push(`<rect x="${capX}" y="${cy}" width="${CAP_W}" height="${CAP_H}" rx="10" fill="${blue}"/>`);
   } else if (outcome === "request_form") {
     parts.push(`<rect x="${capX + 2}" y="${cy + 2}" width="${CAP_W - 4}" height="${CAP_H - 4}" rx="8" fill="none" stroke="${blue}" stroke-width="4"/>`);
-  } else if (outcome === "phone_only") {
+  } else if (outcome === "needs_login") {
+    // A closed padlock: a solid body with its shackle. Whole and shut, not broken and not empty.
+    const bodyY = MID - 3;
+    const cx = lockX + lockW / 2;
+    parts.push(`<path d="M${cx - 6.5} ${bodyY} v-4.5 a6.5 6.5 0 0 1 13 0 v4.5" fill="none" stroke="${ink}" stroke-width="3.5" stroke-linecap="round"/>`);
+    parts.push(`<rect x="${lockX}" y="${bodyY}" width="${lockW}" height="15" rx="3.5" fill="${ink}"/>`);
+  } else if (outcome === "phone_or_contact") {
     parts.push(`<rect x="${capX + 2}" y="${cy + 2}" width="${CAP_W - 4}" height="${CAP_H - 4}" rx="8" fill="none" stroke="${ink}" stroke-width="3" stroke-dasharray="7 6"/>`);
   } else {
     parts.push(`<rect x="${lastX + R + 12}" y="${MID - 10}" width="4" height="20" rx="2" fill="${ink}"/>`);

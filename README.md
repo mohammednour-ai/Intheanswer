@@ -91,6 +91,32 @@ Maps ratings are never stored), so for other clinics they show "not available".
   tests from a small separate worker (`npm run worker`) if it fails there.
 - Queued items expire after 7 days and the clinic's audit is queued again.
 
+### Crawler opt-out (owner's rule of 30 November 2026)
+
+Two ways to keep `InTheAnswerBot` out, both explained on `/bot`: a `Disallow` for our user agent in
+robots.txt (a `Disallow` for `*` is obeyed too), and the form on that page (website address, optional
+email). The form is honoured at once, with no verification (`optOutSite` in `src/lib/optouts.ts`):
+
+1. the site goes on `crawler_optouts`: the page fetcher, the site test (`runSiteTest`) and the AI Patient
+   Test all refuse it, and an older copy of a page is not served either;
+2. queued jobs for tests of its clinics are cancelled;
+3. every clinic whose website is that site or a subdomain of it is closed to all outreach, the way "do not
+   contact" closes one (`stopClinic`), and its unsent mail is cancelled;
+4. the domain is suppressed for email;
+5. its recordings, clips and cached pages are deleted: at once by the job `purge_optout`, and by the
+   daily task `optout_sweep` after that (`src/lib/patientTest/purge.ts`), so the promised 7 days is a
+   ceiling. The run rows stay, without pictures. `crawler_optouts.purged_at` says when it finished, and
+   the owner is alerted if a purge is still failing after 7 days.
+
+Who asked (the optional email, the visitor's IP address, the time) is kept on the opt-out and in
+`crawler_optout_events`, which outlives a lifted opt-out. One visitor may opt out 5 sites a day; past
+that nothing is applied, the request is kept and the owner is told. An address shared by many sites (a
+public suffix such as `on.ca`, a website builder's own domain) is not applied on a visitor's word: the
+owner decides. Lifting an opt-out is the owner's alone (Portal > Settings > Crawler opt-outs,
+`reEnableSite`) and needs the address the request came from, which must be at that domain. It lets the
+crawler read the site again and removes the email suppression the opt-out made; it does not reopen the
+clinic and queues nothing. Migration: `supabase/migrations/20261130000004_crawler_optout_form.sql`.
+
 ## Added services
 
 ### Full site test (audit stage)
@@ -349,21 +375,58 @@ a test starts on the same machine. Any other address is refused before anything 
 whoever asks (the job, the script, a test). There is no live mode in the code yet, and no clinic's site
 has been opened. The first real run (Barrie, dental) waits for the owner's word.
 
+**The five outcomes** (owner, 30 November 2026), from the most favourable to the clinic to the least.
+A run's outcome is the most favourable thing actually on the pages it opened; a page that could be read
+two ways gets the more favourable reading.
+
+| Key | Words | When |
+|---|---|---|
+| `booking_step` | Reached the booking step | times a patient could pick, or a calendar, were shown |
+| `request_form` | Reached a request form | a form that names appointments or booking (its heading, a label, its button, a subject choice) or asks for a date, a time or a service |
+| `needs_login` | Booking needs a login | the booking path or the patients' portal led to a login |
+| `phone_or_contact` | Phone or contact form only | a phone number, a general contact form or an address to write to, and nothing above |
+| `no_way` | Found no way to book | nothing; always stated as "Found no way to book within N pages" (`outcomeText`) |
+
 **How a run works** (`runner.ts`)
 1. The rules that decide whether it may start (`limits.ts`): the switch, the kill switch, test mode, the
    clinic not closed to contact, no crawler opt-out, 30 days since the last run, the monthly spend cap.
 2. robots.txt for the start page is read before a browser is started.
 3. The browser (headless Chromium, `browser.ts`) opens the page with our crawler named in its user
    agent. The program describes the page: its text, and every link and button.
-4. The program decides what it can by itself: a login or a human check stops the run; times a patient
-   could pick, or a calendar, are the finish line ("Reached the booking step").
+4. The program decides what it can by itself: a page that is nothing but a bot check ends the run at
+   once with nothing concluded; times a patient could pick, or a calendar, are the finish line.
 5. Otherwise the model (`brain.ts`, one call per step, low effort) picks **one control from a numbered
    list the program made**, or stops. A number that is not on the list presses nothing.
-6. The outcome is read from what was on the pages (`outcomeFrom`), never from what the model said:
-   **Reached the booking step**, **Reached a request form**, **Phone only** or **Found no way to book**.
-7. Stored: the run (`patient_test_runs`), each step with its address, picture, time, page text, what was
+6. **What every run must check.** The program keeps a list, read from the whole of every page opened
+   (menu and footer included): the contact page, the patients' portal, and every link or button whose
+   words mention book, appointment, schedule, request or new patient. When the model stops and something
+   on the list has not been opened, the program opens it itself, with no model call, under the same
+   limits and rules; the model then chooses again on that page. Each step records who chose it
+   (`chosen_by`: `agent` or `program`), and the run keeps the list (`must_check`).
+7. The outcome is read from what was on the pages (`outcomeFrom`), never from what the model said.
+8. Stored: the run (`patient_test_runs`), each step with its address, picture, time, page text, what was
    on offer and what was chosen (`patient_test_steps`), blockers with evidence, facts, cancelled
    requests, and the screen recording as frames.
+
+**When a run is conclusive, and when it is not.** Statuses: `done` (it has an outcome), `inconclusive`,
+`not_allowed` (robots.txt keeps our crawler off the start page), `failed` (an error on our side).
+- "Phone or contact form only" and "Found no way to book" say that nothing better exists. They are
+  stated only when everything on the must-check list was opened and nothing of ours stood in the way.
+  A request form or a login that was seen stands even if a limit ended the checking: something better
+  may exist, nothing worse can.
+- An inconclusive run says why in `reason_kind`, and each kind has the few words a clinic reads:
+  `bot_check` "stopped by a bot check" · `ran_out_of_time` "ran out of time" (a limit came before the
+  must-check list was done) · `site_error` "the site did not load" · `timeout` "the site took too long
+  to answer" · `sends_data` (a request we cancelled may have hidden a booking tool) · `blocked_link`
+  (a booking control our rules kept the agent from opening: robots.txt, an opt-out, a site it may not go
+  to) · `model` (an error on our side).
+- A CAPTCHA that only guards a form's last step, with the form or calendar already visible, is not a bot
+  check: the agent stops before that step anyway.
+- `status.ts`: `couldNotCompleteLine(run)` is the one line for the clinic's page ("We could not complete
+  the booking test on 30 November 2026: stopped by a bot check."); a run that is not conclusive gets no
+  clip. `patientTestOutreachAllowed(clinicId)` is false until the clinic's latest run is conclusive:
+  no patient-test outreach before that. `episodes.ts`: `episodeCounts` counts conclusive runs only and
+  says how many clinics could not be tested (`not_tested`).
 
 **The hard limits, and where each one lives**
 - *Never types, fills in or sends.* The browser the runner drives has no method to type, choose from a
@@ -371,8 +434,11 @@ has been opened. The first real run (Barrie, dental) waits for the owner's word.
   are never put on the model's list (`classify.ts`).
 - *Never picks a time.* A control whose words are a time of day, or that the page marks as a slot, and
   the days of a calendar, are never on the list. Seeing them ends the run.
-- *No chat, account, login, phone call, email, download, payment or cookie consent.* The same list
-  leaves them all off.
+- *Never signs in or registers.* Log in, sign in, sign up, register and create-account controls are
+  never on the list, and neither is a staff door. The patients' portal ("patient portal", "my account",
+  "existing patients") may be opened **to look**: if it shows a login the outcome is "Booking needs a
+  login"; if it shows booking, the run carries on under the same limits.
+- *No chat, phone call, email, download, payment or cookie consent.* The same list leaves them all off.
 - *Second layer, the network* (`policy.ts`): every request that is not a plain read (GET, HEAD, OPTIONS)
   is cancelled before it leaves, whatever it is, and written down. Inside each page, sending a form is
   switched off and sockets cannot open (`HOOKS_JS`).
@@ -381,35 +447,34 @@ has been opened. The first real run (Barrie, dental) waits for the owner's word.
   clinic we know, never social media.
 - *robots.txt and opt-outs:* robots.txt is checked for `InTheAnswerBot` before every page the agent
   opens, on the clinic's site and on the provider's. A site in `crawler_optouts` is not opened at all,
-  by the agent or by the ordinary page reader (`src/lib/adapters/http.ts`). To add one:
-  `addOptOut("example.ca", "asked by email", "email")` in `src/lib/adapters/optout.ts`.
-- *At most 15 steps and 90 seconds per clinic* (a hard timer), at least 2.5 seconds between pages, one
-  run per clinic per 30 days. A caller can tighten these and never loosen them (`limitsWith`).
+  by the agent or by the ordinary page reader (`src/lib/adapters/http.ts`).
+- *At most 15 steps and 90 seconds per clinic* (a hard timer), at least 2.5 seconds between pages. A
+  caller can tighten these and never loosen them (`limitsWith`).
+- *One run per clinic per 30 days.* One exception: a run that was inconclusive because the site did not
+  load or took too long (`site_error`, `timeout`) may be tried again once, at least 7 days later.
 - *Monthly spend cap:* `patient_test_monthly_cap_usd` (25 USD), summed from the cost records of the
   Toronto calendar month. The job also stops at the daily API spend cap, like every paid job.
 
-**What it will not conclude.** When a request it cancelled may have hidden a booking tool, or a booking
-control was there and our own rules kept the agent from opening it (robots.txt, an opt-out, a site it
-may not go to), the run is *inconclusive* and no outcome is stated: we do not say "found no way to
-book" when our own strictness may be the reason. A login or a human check gives *stopped*, with a
-blocker and no outcome. A fact (hours, new patients, insurance, emergency care) is kept only when the
-model's quote is on that page word for word. Blocker sentences and step captions are written by the
-program from a fixed list; evidence is the page's own words or what the program measured.
+**Evidence.** A fact (hours, new patients, insurance, emergency care) is kept only when the model's
+quote is on that page word for word. Blocker sentences and step captions are written by the program
+from a fixed list; evidence is the page's own words or what the program measured. For "Booking needs a
+login" the evidence is the login page: its title and address, and the control that led there.
 
-**Costs.** One model call per step. Measured on 29 November 2026 with the real browser and
-`claude-opus-5-5`: 0.002 to 0.017 USD a run on the small test sites and on intheanswer.ca (one or two
-calls each). A real clinic page is larger: expect roughly 0.01 to 0.02 USD a step, so about 0.10 to 0.30
-USD for a run of 6 to 15 steps. Pictures and frames are small JPEGs in report storage
-(`patient-test/<run id>/`), at most 15 pictures and 60 frames a run.
+**Costs.** One model call per step. Measured on 29 and 30 November 2026 with the real browser and
+`claude-opus-5-5`: 0.002 to 0.017 USD a run on the small test sites and on intheanswer.ca. A real clinic
+page is larger: expect roughly 0.01 to 0.02 USD a step, so about 0.10 to 0.30 USD for a run of 6 to 15
+steps. Pictures and frames are small JPEGs in report storage (`patient-test/<run id>/`), at most 15
+pictures and 60 frames a run.
 
 **Try it** (test mode; needs a local database with the line switched on there):
 ```
 npx tsx --env-file-if-exists=.env.local scripts/patient-test.ts --site calendar
 npx tsx --env-file-if-exists=.env.local scripts/patient-test.ts https://intheanswer.ca
 ```
-`--site` starts an invented clinic site on this machine (calendar, form, phone, nothing, login, trap,
-provider). The script writes its pictures under `output/patient-test/`, never to shared storage.
-As a job: kind `patient_test_run`, payload `{ clinicId?, website?, taskId? }`.
+`--site` starts an invented clinic site on this machine (calendar, form, contact, phone, nothing, login,
+portal, portal-login, botcheck, trap, provider). The script writes its pictures under
+`output/patient-test/`, never to shared storage. As a job: kind `patient_test_run`, payload
+`{ clinicId?, website?, taskId? }`.
 
 **How to pause.** It is off until someone turns it on. To turn it off again:
 `update app_settings set patient_test_enabled = false`. The global kill switch (Portal > Settings >
@@ -419,11 +484,14 @@ page comes with the portal work for this line.
 **Tests** (`tests/patientTest.test.ts`, test sites in `tests/fixtures/bookingSites.ts`): no form is sent
 and no slot is held, also when the scripted model asks for it and when something presses them directly
 (the test server counts requests that are not plain reads: zero); robots.txt and opt-outs; the page and
-time limits; 30 days; the spend cap; the switches; test mode; facts need a word-for-word quote. The
-same cases run in a real browser when a Chrome is found on the machine.
+time limits; 30 days and the one retry; the spend cap; the switches; test mode; the five outcomes and
+every reason kind; the must-check list; the portal; facts need a word-for-word quote. The same cases
+run in a real browser when a Chrome is found on the machine.
 
-Migration: `supabase/migrations/20261130000002_patient_test.sql` (additive: the tables above, `clips`,
-`episodes`, `patient_tasks`, three settings, and `campaign_line` on messages, letters and requests).
+Migrations: `supabase/migrations/20261130000002_patient_test.sql` (the tables, `clips`, `episodes`,
+`patient_tasks`, three settings, and `campaign_line` on messages, letters and requests) and
+`20261130000003_patient_test_outcomes.sql` (the five outcomes, `reason_kind`, `must_check`,
+`chosen_by`; it replaces three checks on `patient_test_runs`).
 
 ## Payments and delivery (phase 5)
 

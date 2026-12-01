@@ -125,6 +125,15 @@ export default async function Home() {
 
   return (
     <>
+      {/* ---------- news strip: the new test ---------- */}
+      <Link href="/how-we-tested-booking" className={h.news}>
+        <span className={`${site.container} ${h.newsInner}`}>
+          <span className={h.newsTag}>New</span>
+          <span className={h.newsText}><strong>Can AI book you?</strong> Our new test sends an AI browsing agent to find the booking step on a clinic&rsquo;s website.</span>
+          <span className={h.newsGo}>See how we test <Arrow /></span>
+        </span>
+      </Link>
+
       {/* ---------- hero: the picture band ---------- */}
       <Banner id="hero-h" photo={bannerRoom}>
         <h1 id="hero-h" className={`${site.h1} ${h.heroTitle}`}>

@@ -6,6 +6,17 @@
 /* Element margins come from globals.css; the home sections set their own spacing. */
 .reset p, .reset h2, .reset h3, .reset ul, .reset ol, .reset dl, .reset dd, .reset figure { margin: 0; }
 
+/* The news strip above the picture band: one link, blue because it is "act here". */
+.news { display: block; background: var(--blue); color: var(--white); text-decoration: none; }
+.news:hover { background: var(--blue-hover); }
+.news:focus-visible { outline: 3px solid var(--ink); outline-offset: -3px; }
+.newsInner { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); min-height: 48px; padding-top: var(--space-3); padding-bottom: var(--space-3); }
+.newsTag { flex: 0 0 auto; padding: var(--space-half) var(--space-2); border-radius: var(--radius-xs); background: var(--white); color: var(--blue); font-size: var(--text-caps); font-weight: 700; letter-spacing: .8px; text-transform: uppercase; }
+.newsText { flex: 1 1 320px; min-width: 0; font-size: var(--text-m); text-wrap: pretty; }
+.newsText strong { font-weight: 700; margin-right: var(--space-1); }
+.newsGo { flex: 0 0 auto; display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--text-m); font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+.news:hover .newsGo { text-decoration-thickness: 2px; }
+
 .head { font-family: var(--font-head); font-weight: 700; }
 .muted13 { font-size: var(--text-xs); color: var(--muted); }
 .col8 { display: flex; flex-direction: column; gap: var(--space-2); }

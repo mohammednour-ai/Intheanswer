@@ -5,12 +5,12 @@ import { ResultMark } from "../../(site)/ResultMark";
 import { siteSwitches } from "../../(site)/switches";
 import site from "../../(site)/site.module.css";
 import { Shell } from "../../buy/Shell";
-import type { PatientJourney } from "@/lib/patientTest/journey";
+import type { IncompleteRun, PatientJourney, Visibility } from "@/lib/patientTest/journey";
 import { CLIP_BLOCKERS } from "@/lib/patientTest/journey";
-import { SAMPLE_NO_WAY, SAMPLE_REACHED, SAMPLE_REACHED_BEFORE } from "@/lib/patientTest/fixtures";
+import { SAMPLE_INCOMPLETE, SAMPLE_NO_WAY, SAMPLE_PHONE, SAMPLE_REACHED, SAMPLE_REACHED_BEFORE } from "@/lib/patientTest/fixtures";
 import { BeforeAfter } from "./BeforeAfter";
 import { outcomeMarkSvg } from "@/lib/patientTest/marks";
-import { LINE_QUESTION, OUTCOME_WORDS, VISIBILITY_QUESTION, disclaimer, longDate } from "@/lib/patientTest/words";
+import { LINE_QUESTION, VISIBILITY_QUESTION, disclaimer, incompleteLine, longDate, outcomeText } from "@/lib/patientTest/words";
 import { ClipPlayer, type PlayerStep } from "./ClipPlayer";
 import c from "./clip.module.css";
 import shot1 from "../_sample/1.jpg";
@@ -21,6 +21,9 @@ import shot5 from "../_sample/5.jpg";
 import shot6 from "../_sample/6.jpg";
 import shot7 from "../_sample/7.jpg";
 import shot8 from "../_sample/8.jpg";
+import shot9 from "../_sample/9.jpg";
+import shot10 from "../_sample/10.jpg";
+import shot11 from "../_sample/11.jpg";
 
 /** Private, never indexed, nothing loaded from a third party. */
 export const metadata: Metadata = { title: "Your clinic's AI booking test", robots: { index: false, follow: false } };
@@ -29,19 +32,33 @@ export const dynamic = "force-dynamic";
 const CODE_RE = /^[a-z0-9-]{4,64}$/;
 
 /** The invented sample runs and their drawn screenshots (scripts/sample-clip-shots.ts). */
-const SAMPLES: Record<string, PatientJourney> = { [SAMPLE_REACHED.code]: SAMPLE_REACHED, [SAMPLE_NO_WAY.code]: SAMPLE_NO_WAY };
+const SAMPLES: Record<string, PatientJourney> = { [SAMPLE_REACHED.code]: SAMPLE_REACHED, [SAMPLE_PHONE.code]: SAMPLE_PHONE, [SAMPLE_NO_WAY.code]: SAMPLE_NO_WAY };
 const SAMPLE_SHOTS: Record<string, string> = Object.fromEntries(
-  [shot1, shot2, shot3, shot4, shot5, shot6, shot7, shot8].map((s, i) => [`/c/sample/shot/${i + 1}`, s.src]),
+  [shot1, shot2, shot3, shot4, shot5, shot6, shot7, shot8, shot9, shot10, shot11].map((s, i) => [`/c/sample/shot/${i + 1}`, s.src]),
 );
 
 /**
- * The journey behind a code. The samples are served from fixtures; a real clip will come only from
- * loadClip(code) in src/lib/patientTest/clip.ts (the build session's), which checks access and logs
- * the view. Until that exists, every other code is not found.
+ * What a code leads to. Either a clip (a run with an outcome), or a run that could not be completed:
+ * that one has no clip, only the clinic's visibility result and one plain line.
+ *
+ * `callHtml` and `emailHtml` are the two blocks every results page of a real clinic carries above
+ * the plans: the call-me block (callLinkHtml in src/lib/calls/reportLink.ts) and "Email me my
+ * results" (resultsEmailHtml in src/lib/emails/resultsEmail.ts, posting to /c/CODE/email). Both
+ * need a real clinic, so a sample has neither and the slots stay empty.
  */
-async function clipFor(code: string): Promise<{ journey: PatientJourney; previous?: PatientJourney; contactHtml: string } | null> {
+type Found =
+  | { kind: "clip"; journey: PatientJourney; previous?: PatientJourney; callHtml: string; emailHtml: string }
+  | { kind: "incomplete"; run: IncompleteRun; callHtml: string; emailHtml: string };
+
+/**
+ * The samples are served from fixtures. A real clinic's page will come only from loadClip(code)
+ * in src/lib/patientTest/clip.ts, which checks access and logs the view; until that exists, every
+ * other code is not found.
+ */
+async function clipFor(code: string): Promise<Found | null> {
   const sample = SAMPLES[code];
-  if (sample) return { journey: sample, previous: code === SAMPLE_REACHED.code ? SAMPLE_REACHED_BEFORE : undefined, contactHtml: "" };
+  if (sample) return { kind: "clip", journey: sample, previous: code === SAMPLE_REACHED.code ? SAMPLE_REACHED_BEFORE : undefined, callHtml: "", emailHtml: "" };
+  if (code === SAMPLE_INCOMPLETE.code) return { kind: "incomplete", run: SAMPLE_INCOMPLETE, callHtml: "", emailHtml: "" };
   return null;
 }
 
@@ -60,14 +77,69 @@ const FACTS: { key: keyof PatientJourney["facts"]; label: string }[] = [
   { key: "emergency", label: "Emergency care" },
 ];
 
+/** The clinic's visibility result: the other test, shown beside this one. */
+function VisibilityResult({ v }: { v: Visibility }) {
+  return (
+    <div className={c.result}>
+      <span className={c.resultQ}>{VISIBILITY_QUESTION}</span>
+      <span className={c.resultLine}>
+        <ResultMark status={v.recommended > 0 ? "recommended" : "not_named"} width={34} />
+        <span className={c.resultWord}>{v.recommended > 0 ? "Recommended" : "Not recommended"}</span>
+      </span>
+      <p className={c.resultSub}>In {v.recommended} of {v.asked} answers, tested on {longDate(v.testedOn)}.</p>
+    </div>
+  );
+}
+
+/**
+ * The two blocks the build fills for a real clinic, above the plans: the call-me block, then
+ * "Email me my results". Empty on a sample, and an empty slot takes no room.
+ */
+function Slots({ callHtml, emailHtml }: { callHtml: string; emailHtml: string }) {
+  return (
+    <>
+      <div className={c.slot} data-slot="call-me" dangerouslySetInnerHTML={{ __html: callHtml }} />
+      <div className={c.slot} data-slot="email-results" dangerouslySetInnerHTML={{ __html: emailHtml }} />
+    </>
+  );
+}
+
 export default async function ClipPage(props: PageProps<"/c/[code]">) {
   const code = (await props.params).code.toLowerCase();
   if (!CODE_RE.test(code)) notFound();
-  const clip = await clipFor(code);
-  if (!clip) notFound();
-  const j = clip.journey;
+  const found = await clipFor(code);
+  if (!found) notFound();
   const switches = await siteSwitches();
-  const word = OUTCOME_WORDS[j.outcome];
+  const plans = <Offers switches={switches} eyebrow="What next?" />;
+
+  // ---------------------------------------------------------------- a run that could not be completed
+  if (found.kind === "incomplete") {
+    const r = found.run;
+    return (
+      <Shell after={plans}>
+        <div className={c.head}>
+          <span className={site.eyebrow}>{LINE_QUESTION} · {r.city} · {longDate(r.ranOn)}</span>
+          <h1>Your results for {r.clinicName}</h1>
+          <p className={c.headLead}>{incompleteLine(r.ranOn, r.reason)}</p>
+          {r.sample && <p className={c.sampleNote}>This is a sample. The clinic is invented, to show what this page looks like.</p>}
+        </div>
+
+        {r.visibility && (
+          <section className={c.section} aria-labelledby="result-h">
+            <h2 id="result-h" className={c.h2}>Where your clinic stands</h2>
+            <div className={c.pair}><VisibilityResult v={r.visibility} /></div>
+          </section>
+        )}
+
+        {/* The owner's rule for this page: the visibility result and one plain line, nothing more about the test. */}
+        <Slots callHtml={found.callHtml} emailHtml={found.emailHtml} />
+      </Shell>
+    );
+  }
+
+  // ---------------------------------------------------------------- a clip
+  const j = found.journey;
+  const word = outcomeText(j.outcome, j.pages);
   const date = longDate(j.ranOn);
   const line = disclaimer(j.ranOn);
 
@@ -80,9 +152,7 @@ export default async function ClipPage(props: PageProps<"/c/[code]">) {
   }));
 
   return (
-    <Shell
-      after={<Offers switches={switches} eyebrow="What next?" />}
-    >
+    <Shell after={plans}>
       <div className={c.head}>
         <span className={site.eyebrow}>{LINE_QUESTION} · {j.city} · {date}</span>
         <h1>What happened when an AI browsing agent tried to book at {j.clinicName}</h1>
@@ -114,31 +184,20 @@ export default async function ClipPage(props: PageProps<"/c/[code]">) {
               <span dangerouslySetInnerHTML={{ __html: outcomeMarkSvg(j.outcome, j.steps.length, { height: 28 }) }} />
               <span className={c.resultWord}>{word}</span>
             </span>
-            <p className={c.resultSub}>One run on {date}, {detail(j)}.</p>
+            <p className={c.resultSub}>One run on {date}, {detail(j)}.{j.outcomeNote ? ` ${j.outcomeNote}` : ""}</p>
           </div>
-          {j.visibility && (
-            <div className={c.result}>
-              <span className={c.resultQ}>{VISIBILITY_QUESTION}</span>
-              <span className={c.resultLine}>
-                <ResultMark status={j.visibility.recommended > 0 ? "recommended" : "not_named"} width={34} />
-                <span className={c.resultWord}>{j.visibility.recommended > 0 ? "Recommended" : "Not recommended"}</span>
-              </span>
-              <p className={c.resultSub}>
-                In {j.visibility.recommended} of {j.visibility.asked} answers, tested on {longDate(j.visibility.testedOn)}.
-              </p>
-            </div>
-          )}
+          {j.visibility && <VisibilityResult v={j.visibility} />}
         </div>
       </section>
 
-      {clip.previous && <BeforeAfter before={clip.previous} after={j} />}
+      {found.previous && <BeforeAfter before={found.previous} after={j} />}
 
       {j.blockers.length > 0 && (
         <section className={c.section} aria-labelledby="blockers-h">
           <h2 id="blockers-h" className={c.h2}>What stood in the way</h2>
           <ul className={c.rows}>
             {j.blockers.map((b) => (
-              <li key={b.stepN + b.text}>
+              <li key={b.stepN + b.kind}>
                 <span className={c.rowLabel}>Step {b.stepN}</span>
                 <span className={c.rowValue}><strong>{b.text}</strong><span className={c.rowSub}>{b.evidence}</span></span>
               </li>
@@ -167,10 +226,16 @@ export default async function ClipPage(props: PageProps<"/c/[code]">) {
       <section className={c.section} aria-labelledby="steps-h">
         <h2 id="steps-h" className={c.h2}>The run, step by step</h2>
         <ol className={c.rows}>
-          {steps.map((s) => (
+          {j.steps.map((s) => (
             <li key={s.n}>
               <span className={c.rowLabel}>Step {s.n}</span>
-              <span className={c.rowValue}><span>{s.caption}</span><span className={c.addr}>{s.address}</span></span>
+              <span className={c.rowValue}>
+                <span>{s.caption}</span>
+                <span className={c.addr}>{address(s.url)}</span>
+                {s.chosenBy === "program" && s.n > 1 && (
+                  <span className={c.rowSub}>A page every run must check. The agent had not opened it, so our program did.</span>
+                )}
+              </span>
             </li>
           ))}
           <li>
@@ -181,7 +246,7 @@ export default async function ClipPage(props: PageProps<"/c/[code]">) {
         <p className={c.note}>{line}</p>
       </section>
 
-      <div className={c.contactSlot} dangerouslySetInnerHTML={{ __html: clip.contactHtml }} />
+      <Slots callHtml={found.callHtml} emailHtml={found.emailHtml} />
 
       <p className={c.note}>
         If we work on your booking path, we give the agent the same task again and show you the before and after. We cannot promise what any assistant will do.

@@ -27,7 +27,8 @@
 .rowSub { font-size: var(--text-m); color: var(--ink-2); }
 .addr { font-size: var(--text-xs); color: var(--muted); overflow-wrap: anywhere; }
 
-.contactSlot:empty { display: none; }
+/* the call-me block and "Email me my results": filled for a real clinic, empty on a sample */
+.slot:empty { display: none; }
 
 /* ---------- player ---------- */
 .player { display: flex; flex-direction: column; gap: var(--space-3); border-radius: var(--radius-l); }

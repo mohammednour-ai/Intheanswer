@@ -1,12 +1,12 @@
 /**
- * Draws the screenshots of the invented sample clinics used by the sample clip
- * (src/lib/patientTest/fixtures.ts): two made-up dental websites and a made-up
+ * Draws the screenshots of the invented sample clinics used by the sample clips
+ * (src/lib/patientTest/fixtures.ts): three made-up dental websites and a made-up
  * booking page, each marked "Invented sample website". No real clinic's site
  * is ever used for a sample.
  *
  *   npx tsx --env-file-if-exists=.env.local scripts/sample-clip-shots.ts
  *
- * Writes src/app/c/_sample/1.jpg to 8.jpg (1280x800).
+ * Writes src/app/c/_sample/1.jpg to 11.jpg (1280x800).
  */
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -32,7 +32,8 @@ const dentalHome = `<style>${base("#1f5f5b")}
 .hours{margin-top:28px;font:500 16px/1.7 system-ui,sans-serif}</style>
 <nav><div class="logo">Sample Dental Studio</div><div class="links"><span>About</span><span>Services</span><span>Our team</span><span>Contact</span><span class="btn">Book online</span></div></nav>
 <div class="hero"><div><h1>Gentle dental care in the heart of town</h1><p style="margin-top:20px">Now accepting new patients. Emergency visits offered.</p>
-<div class="hours">Monday to Friday, 8:00 to 6:00</div></div><div class="ph"></div></div>
+<div class="hours">Monday to Friday, 8:00 to 6:00</div>
+<p style="margin-top:22px"><u>New patient form (PDF)</u></p></div><div class="ph"></div></div>
 <div class="ribbon">INVENTED SAMPLE WEBSITE</div>`;
 
 const provider = (step: "reason" | "emergency" | "calendar") => {
@@ -81,15 +82,32 @@ ul{margin-top:18px;font:400 19px/2 system-ui,sans-serif;padding-left:22px}</styl
 }</div>
 <div class="ribbon">INVENTED SAMPLE WEBSITE</div>`;
 
+/** A third invented clinic with no way to book at all: no booking link, no form and no phone number in words. */
+const smilePage = (which: "home" | "visit" | "contact") => `<style>${base("#2f4f8a")}
+.body{padding:64px 56px;display:flex;gap:48px}.body>div{flex:1}
+.img{width:360px;height:150px;border-radius:8px;background:#e3e7ef;display:flex;align-items:center;justify-content:center;color:#7d879b;font:500 14px system-ui}</style>
+<nav><div class="logo">Sample Smile Centre</div><div class="links"><span>Home</span><span>Visit us</span><span>Contact</span></div></nav>
+<div class="body">${
+  which === "home"
+    ? `<div><h1>A brighter smile for the whole family</h1><p style="margin-top:20px">Walk-ins welcome.</p></div><div><p>Opening hours</p><div class="img" style="margin-top:10px">[hours shown as a picture]</div></div>`
+    : which === "visit"
+      ? `<div><h1>Visit us</h1><p style="margin-top:20px">40 Sample Avenue</p><p>Parking behind the building.</p></div><div style="height:360px;border-radius:12px;background:#e6e9ee"></div>`
+      : `<div><h1>Contact</h1><p style="margin-top:20px">Drop in at the front desk during opening hours.</p><p>40 Sample Avenue</p></div><div></div>`
+}</div>
+<div class="ribbon">INVENTED SAMPLE WEBSITE</div>`;
+
 const PAGES: string[] = [
-  dentalHome, // 1: home page
-  dentalHome, // 2: the "Book online" button (the player draws the focus box)
+  dentalHome, // 1: home page (the player draws the focus box on "Book online")
+  dentalHome, // 2: not used by a sample any more; kept so the numbers of the others stay
   provider("reason"), // 3: booking page
-  provider("emergency"), // 4: emergency chosen
+  provider("emergency"), // 4: not used by a sample any more
   provider("calendar"), // 5: Saturday times shown, none chosen
   familyPage("home"), // 6
-  familyPage("contact"), // 7
+  familyPage("contact"), // 7: a phone number only
   familyPage("services"), // 8
+  smilePage("home"), // 9
+  smilePage("visit"), // 10
+  smilePage("contact"), // 11: no phone number, no form
 ];
 
 async function main() {

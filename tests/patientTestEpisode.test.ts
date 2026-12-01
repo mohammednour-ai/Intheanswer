@@ -20,14 +20,17 @@ describe("city episode guard", () => {
     expect(episodeProblems(e).join(" ")).toMatch(/ChatGPT/);
   });
 
-  it("refuses counts that do not add up", () => {
-    const e = { ...real, tested: 33 };
-    expect(episodeProblems(e).join(" ")).toMatch(/add up to 32, not 33/);
+  it("refuses counts that do not add up: tested is the five outcomes and nothing else", () => {
+    expect(episodeProblems({ ...real, tested: 33 }).join(" ")).toMatch(/add up to 32, not 33/);
+    // the clinics that could not be tested are not part of "tested": adding them in is refused
+    expect(episodeProblems({ ...real, tested: real.tested + real.notTested }).join(" ")).toMatch(/add up to 32, not 35/);
   });
 
-  it("refuses a run with no clinics", () => {
-    const e = { ...real, tested: 0, byOutcome: { booking_step: 0, request_form: 0, phone_only: 0, no_way: 0 } };
-    expect(episodeProblems(e)).toContain("no clinics tested");
+  it("refuses a run with no clinics, and a not-tested count that is not a whole number", () => {
+    const none = { ...real, tested: 0, byOutcome: { booking_step: 0, request_form: 0, needs_login: 0, phone_or_contact: 0, no_way: 0 } };
+    expect(episodeProblems(none)).toContain("no clinics tested");
+    expect(episodeProblems({ ...real, notTested: -1 }).join(" ")).toMatch(/could not be tested is not a whole number/);
+    expect(episodeProblems({ ...real, notTested: 1.5 }).join(" ")).toMatch(/could not be tested is not a whole number/);
   });
 });
 
@@ -38,11 +41,23 @@ describe("city episode wording", () => {
     expect(t.disclaimer).toBe("One AI browsing agent, one task, one run on 29 November 2026. Not a prediction of what any assistant will do.");
   });
 
-  it("states the counts as words in the caption", () => {
+  it("shows the five outcomes in the owner's words, in order, and how many clinics could not be tested", () => {
+    const t = episodeText(real);
+    expect(t.rows.map((r) => [r.word, r.n])).toEqual([
+      ["Reached the booking step", 7], ["Reached a request form", 9], ["Booking needs a login", 3], ["Phone or contact form only", 9], ["Found no way to book", 4],
+    ]);
+    expect(t.countsTitle).toBe("32 dental clinics in Barrie");
+    expect(t.notTested).toBe("3 more clinics could not be tested.");
+    expect(episodeText({ ...real, notTested: 0 }).notTested).toBe("");
+  });
+
+  it("states the counts in the caption, with the clinics that could not be tested beside them", () => {
     const c = captionText(real);
-    expect(c).toContain("32 dental clinics in Barrie on 29 November 2026");
-    expect(c).toContain("7 reached the booking step, 9 reached a request form, 11 phone only, 5 found no way to book");
+    expect(c).toContain("It got a result on the websites of 32 dental clinics in Barrie on 29 November 2026.");
+    expect(c).toContain("Reached the booking step: 7. Reached a request form: 9. Booking needs a login: 3. Phone or contact form only: 9. Found no way to book: 4. 3 more clinics could not be tested.");
     expect(c).toContain(`${CTA_LINE} ${CTA_URL}`);
+    expect(c).not.toMatch(/phone only\b/i);
     expect(c).not.toMatch(/patients? (lost|missed)|revenue/i);
+    expect(captionText({ ...real, notTested: 0 })).not.toMatch(/could not be tested/);
   });
 });

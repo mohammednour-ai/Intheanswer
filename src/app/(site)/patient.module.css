@@ -14,6 +14,11 @@
 .n { font-family: var(--font-head); font-size: var(--text-h3); }
 .track { display: block; height: 8px; border-radius: var(--radius-xs); background: var(--line); overflow: hidden; }
 .bar { display: block; height: 100%; background: var(--blue); }
+/* Before the first run: the test described, no figures. */
+.lead { margin: 0; font-size: var(--text-lead); color: var(--ink-2); max-width: 60ch; text-wrap: pretty; }
+.example { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); }
+.exampleLabel, .sideHead { font-size: var(--text-caps); font-weight: 700; letter-spacing: .8px; text-transform: uppercase; color: var(--muted); }
+.meaning { font-size: var(--text-s); color: var(--muted); text-wrap: pretty; }
 .fine { margin: 0; font-size: var(--text-xs); color: var(--muted); text-wrap: pretty; }
 .link { color: var(--ink); font-weight: 600; text-underline-offset: 3px; }
 .link:hover { color: var(--blue); }
