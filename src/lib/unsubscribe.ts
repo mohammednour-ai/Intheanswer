@@ -31,6 +31,13 @@ export async function unsubscribe(emailRaw: string, source: "unsubscribe_link" |
               select clinic_id from messages where lower(to_email)=${email} and clinic_id is not null
             )
             and status not in ('customer', 'do_not_contact', 'suppressed')`;
+  // A consent to updates given under a results page ends here too (src/lib/emails/resultsEmail.ts).
+  // The suppression above already stops every email; this keeps the record of the consent true.
+  // If the table is not there yet (code deployed before its migration), the unsubscribe still stands.
+  await sql`update email_consents set withdrawn_at=now(), withdrawn_reason=${"unsubscribed: " + source}
+            where email=${email} and withdrawn_at is null`.catch((e: { code?: string }) => {
+    if (e.code !== "42P01") throw e;
+  });
 }
 
 /** True when we have, or are about to have, a reason to write to this address. */

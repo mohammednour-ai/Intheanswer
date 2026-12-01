@@ -41,6 +41,27 @@ export function nextSlot(now: Date, s: Pick<AppSettings, "send_window_start" | "
 /** Message types that count against the cold-outreach cap and the 2-contacts rule. */
 export const COLD_TYPES = new Set(["first_email", "follow_up"]);
 
+/**
+ * Emails that come from the "Email me my results" block (src/lib/emails/resultsEmail.ts): the one
+ * link a visitor asked for, the confirmation of the updates box, and a later update to an address
+ * that ticked it. They are asked for, so the cold cap, the warm-up and the sending window do not
+ * hold them; suppression does, and each must carry the unsubscribe link.
+ */
+export const RESULTS_TYPES = new Set(["results_link", "updates_confirmation", "consented_update"]);
+/** An update to an address that agreed to updates: re-test results or service news. */
+export const UPDATE_TYPE = "consented_update";
+/** What the box promises: at most this many updates to one address in a calendar month (Toronto). */
+export const UPDATES_PER_MONTH = 2;
+
+/** Is there a consent to updates for this address that still stands? (Suppression is checked separately, and always wins.) */
+export async function standingUpdatesConsent(email: string): Promise<{ id: string; page_url: string; created_at: Date } | null> {
+  const [k] = await db()<{ id: string; page_url: string; created_at: Date }[]>`
+    select id, page_url, created_at from email_consents
+    where email = ${email.trim().toLowerCase()} and updates and outcome = 'emailed' and withdrawn_at is null
+    order by created_at desc limit 1`;
+  return k ?? null;
+}
+
 export interface SendCheck {
   ok: boolean;
   /** "block": never send (cancel). "defer": try again later. */
@@ -74,6 +95,18 @@ export async function checkSend(m: SendCandidate, s: AppSettings, now = new Date
   if (m.type !== "unsubscribe_confirmation") {
     const sup = await isSuppressed(m.to_email);
     if (sup.suppressed) return { ok: false, outcome: "block", reason: `suppressed (${sup.reason})` };
+  }
+
+  // An update goes only to an address whose consent still stands, and never more than twice in a
+  // calendar month: that is what the box said. Checked here, at the moment of sending, whatever queued it.
+  if (m.type === UPDATE_TYPE) {
+    if (!(await standingUpdatesConsent(m.to_email))) return { ok: false, outcome: "block", reason: "no standing consent to updates for this address" };
+    const [sent] = await sql<{ n: number }[]>`
+      select count(*)::int as n from messages
+      where type = 'consented_update' and lower(to_email) = ${m.to_email.trim().toLowerCase()} and id <> ${m.id}
+        and status in ('sent', 'sending')
+        and to_char(sent_at at time zone 'America/Toronto', 'YYYY-MM') = ${localDate(now).slice(0, 7)}`;
+    if (sent.n >= UPDATES_PER_MONTH) return { ok: false, outcome: "block", reason: `already ${UPDATES_PER_MONTH} updates to this address this month` };
   }
 
   if (isCold && m.clinic_id) {

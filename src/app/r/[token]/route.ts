@@ -9,6 +9,7 @@ import { offerContextFor } from "@/lib/reports/offerContext";
 import { isAutomatedFetch } from "@/lib/site/viewers";
 import { callOffer } from "@/lib/calls/request";
 import { callLinkHtml } from "@/lib/calls/reportLink";
+import { RESULTS_EMAIL_PARAM, resultsEmailHtml, resultsEmailState } from "@/lib/emails/resultsEmail";
 
 /**
  * Private report page at an unguessable URL. A view is counted when a person
@@ -82,6 +83,11 @@ export async function GET(req: NextRequest, ctx: RouteContext<"/r/[token]">) {
       && r.clinic_status !== "do_not_contact" && r.clinic_status !== "suppressed") {
     const offer = await callOffer(r.id).catch(() => null);
     if (offer) html = html.replace(/<footer\b/, `${callLinkHtml(token, offer)}<footer`);
+    // "Email me my results": the same block every results page carries, under the call block.
+    // Added when the page is served, like the call block, so it never reaches the stored report or its PDF.
+    // After the form was sent, the page is reopened with the answer to show in it.
+    const mail = resultsEmailHtml({ kind: "report", action: `/r/${token}/email` }, resultsEmailState(req.nextUrl.searchParams.get(RESULTS_EMAIL_PARAM)));
+    html = html.replace(/<footer\b/, `${mail}<footer`);
   }
   return new Response(html, {
     headers: {
