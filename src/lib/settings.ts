@@ -52,6 +52,13 @@ export interface AppSettings {
   letter_mailing_class?: string | null;
   letter_cost_usd?: number | string | null;
   letters_monthly_budget_usd?: number | string | null;
+  /**
+   * The AI Patient Test (src/lib/patientTest). Missing on a database without the migration: read as off.
+   * `patient_test_mode` is 'test' (test sites and intheanswer.ca only); no other mode is built.
+   */
+  patient_test_enabled?: boolean | null;
+  patient_test_mode?: string | null;
+  patient_test_monthly_cap_usd?: number | string | null;
   /** Promise and pillar keys from src/lib/offer.ts that are switched on. Read them through offerSwitches(). */
   offer_promises?: string[] | null;
   offer_pillars?: string[] | null;

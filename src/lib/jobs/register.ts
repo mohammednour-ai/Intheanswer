@@ -17,3 +17,4 @@ import "../replies/ingest";
 import "../calls/engine"; // phone agent: placing calls, after-call review, housekeeping
 import "../schedule"; // scheduler tasks, retests, monthly reports, owner alerts
 import "../letters/jobs"; // letters by post: daily preparation, posting approved letters
+import "../patientTest/jobs"; // AI Patient Test: one run of the browsing agent (test mode only)

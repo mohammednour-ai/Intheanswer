@@ -180,6 +180,33 @@ covers every paid API (Claude and Places), not only Claude.
 - **Follow-up.** One reminder, once, `follow_up_business_days` after a first email with no reply. It is
   reviewed like any other item and counts toward the two-contact limit.
 
+### "Email me my results" (the block under a results page)
+
+One block for every results page (`src/lib/emails/resultsEmail.ts`): the report page `/r/<token>` now, the
+clip page `/c/<code>` when it exists. It is an HTML string with inline styles and no script
+(`resultsEmailHtml`), added when the page is served, under the call block, never to the stored report
+or its PDF. Its form posts to `/r/<token>/email`, which calls `submitResultsEmail` and sends the visitor
+back to the page with the answer (`?mail=…#ita-mail`). The report page's CSP allows a form to post to
+this site and nowhere else.
+
+- **What it sends.** One email with the link to that page (`results_link`), in fixed wording, at once:
+  never reviewed, not held by the cold-email cap, the warm-up or the sending window, and nothing is
+  scheduled after it. With the box ticked, also one confirmation (`updates_confirmation`) quoting the
+  sentence that was agreed to. The box is never ticked for the visitor.
+- **What is kept** (`email_consents`): the address, the clinic and report, the exact text shown, the
+  state of the box, the time, the visitor's IP address and the page. A submission that is not emailed is
+  kept too, with why.
+- **Suppression always wins.** A suppressed address or domain, and a clinic that asked for no contact,
+  get the same on-page answer and no email, and no consent stands. Unsubscribing withdraws a consent.
+- **Updates** (`consented_update`: re-test results, service news) are queued only through
+  `queueConsentedUpdate`, which refuses without a standing consent and after two in a calendar month.
+  The send job checks both again (`checkSend` in `sending/rules.ts`). An update has no AUTO switch: it
+  waits for the owner. Nothing writes updates yet.
+- **Limits per day:** 3 emails from one page, 2 to one address, 5 submissions from one visitor, 100 in
+  all. The answer on the page is the same whatever happened, so the form reveals nothing.
+- Every one of these emails carries the business name, the mailing address and an unsubscribe link; the
+  send gate holds one that does not. Migration: `supabase/migrations/20261130000001_email_consents.sql`.
+
 ## The offer
 
 Every plan, price, term, pillar and promise is stated once, in `src/lib/offer.ts`, and nowhere else. The
@@ -266,6 +293,20 @@ with the real model through `npm run call:sim`.
   spoken-word check (`guard.ts`) before the caller hears it: the email gate's wording rules, only the
   published prices, no review numbers, never passing for a person. A line that fails is replaced by a
   fixed one and kept in the transcript; two in one call end the call and hand over to the owner.
+- **Every number is a fixed line** (`fixedLines.ts`, rule of 29 November 2026). The model never puts a
+  number or a result in its own words. The brief carries a keyed sentence, written by the program from
+  stored data, for each one: the headline with all three counts (`headline`), every question and its
+  result (`q1`…), the findings, each price and term (`price_growth`…), the report credit, the approved
+  answers that carry a number, the owner's phone number (`contact`), and the review figures
+  (`reviews`: a figure only for a clinic that connected its own Business Profile, since Google Maps
+  ratings are never stored; otherwise the line says they are shown live in the web report). The model
+  returns the keys in `lines` (two a turn at most); the engine speaks those sentences word for word in
+  front of the model's own words. A sentence of the model's own that states a number or a result is
+  cut before it is spoken (`ownWords`), the headline is said in its place when that is what it was
+  about, and Portal > Calls shows how many were cut. Why: on two simulated calls the model was given
+  "recommended in 1 of 6, listed only in 1" and said "not recommended in any" and "showed up in one
+  of the six". The after-call review flags both, but only after the clinic has heard them.
+  `npm run call:sim` now runs that review at the end of a simulated call too.
 - **Actions.** The model picks one per turn; the engine carries it out: hand over to the owner (task +
   alert), email the report and checkout links (an `interested_reply` message, through the usual review
   and sending rules), do not call, do not contact at all, wrong number, voicemail (hang up, no message).
@@ -293,6 +334,96 @@ with the real model through `npm run call:sim`.
   voice, and Canadian English is not in its listed speech-recognition languages, so both stay `en-US`.
   The voice never changes what is said: the opening line says it is an AI assistant, whatever the
   voice. `VOICE_TTS_VOICE` is only used for a line spoken when the settings cannot be read.
+
+## AI Patient Test ("Can AI book you?")
+
+The second campaign line, beside the AI visibility test ("Does AI name you?"). One AI browsing agent gets
+one patient task from a task library and starts on a clinic's own website. It tries to reach the last
+step before a booking would be made, and stops there. Code: `src/lib/patientTest`. Built so far: the
+tables, the task library and the runner, **in test mode only**. Clips, episodes, the campaign kit and
+the phone agent's part come later.
+
+**It is off, and it only runs on test sites.** `app_settings.patient_test_enabled` is false by default,
+and `patient_test_mode` is `test`: the runner opens only `intheanswer.ca` and the invented clinic sites
+a test starts on the same machine. Any other address is refused before anything is requested from it,
+whoever asks (the job, the script, a test). There is no live mode in the code yet, and no clinic's site
+has been opened. The first real run (Barrie, dental) waits for the owner's word.
+
+**How a run works** (`runner.ts`)
+1. The rules that decide whether it may start (`limits.ts`): the switch, the kill switch, test mode, the
+   clinic not closed to contact, no crawler opt-out, 30 days since the last run, the monthly spend cap.
+2. robots.txt for the start page is read before a browser is started.
+3. The browser (headless Chromium, `browser.ts`) opens the page with our crawler named in its user
+   agent. The program describes the page: its text, and every link and button.
+4. The program decides what it can by itself: a login or a human check stops the run; times a patient
+   could pick, or a calendar, are the finish line ("Reached the booking step").
+5. Otherwise the model (`brain.ts`, one call per step, low effort) picks **one control from a numbered
+   list the program made**, or stops. A number that is not on the list presses nothing.
+6. The outcome is read from what was on the pages (`outcomeFrom`), never from what the model said:
+   **Reached the booking step**, **Reached a request form**, **Phone only** or **Found no way to book**.
+7. Stored: the run (`patient_test_runs`), each step with its address, picture, time, page text, what was
+   on offer and what was chosen (`patient_test_steps`), blockers with evidence, facts, cancelled
+   requests, and the screen recording as frames.
+
+**The hard limits, and where each one lives**
+- *Never types, fills in or sends.* The browser the runner drives has no method to type, choose from a
+  list or send a form (`BrowserSession`). Submit controls, and any button inside a form a person fills,
+  are never put on the model's list (`classify.ts`).
+- *Never picks a time.* A control whose words are a time of day, or that the page marks as a slot, and
+  the days of a calendar, are never on the list. Seeing them ends the run.
+- *No chat, account, login, phone call, email, download, payment or cookie consent.* The same list
+  leaves them all off.
+- *Second layer, the network* (`policy.ts`): every request that is not a plain read (GET, HEAD, OPTIONS)
+  is cancelled before it leaves, whatever it is, and written down. Inside each page, sending a form is
+  switched off and sockets cannot open (`HOOKS_JS`).
+- *Where it may go:* the clinic's own site, and at most one other site, reached only by following a
+  booking control (the booking provider's public page). Never a second one, never the site of another
+  clinic we know, never social media.
+- *robots.txt and opt-outs:* robots.txt is checked for `InTheAnswerBot` before every page the agent
+  opens, on the clinic's site and on the provider's. A site in `crawler_optouts` is not opened at all,
+  by the agent or by the ordinary page reader (`src/lib/adapters/http.ts`). To add one:
+  `addOptOut("example.ca", "asked by email", "email")` in `src/lib/adapters/optout.ts`.
+- *At most 15 steps and 90 seconds per clinic* (a hard timer), at least 2.5 seconds between pages, one
+  run per clinic per 30 days. A caller can tighten these and never loosen them (`limitsWith`).
+- *Monthly spend cap:* `patient_test_monthly_cap_usd` (25 USD), summed from the cost records of the
+  Toronto calendar month. The job also stops at the daily API spend cap, like every paid job.
+
+**What it will not conclude.** When a request it cancelled may have hidden a booking tool, or a booking
+control was there and our own rules kept the agent from opening it (robots.txt, an opt-out, a site it
+may not go to), the run is *inconclusive* and no outcome is stated: we do not say "found no way to
+book" when our own strictness may be the reason. A login or a human check gives *stopped*, with a
+blocker and no outcome. A fact (hours, new patients, insurance, emergency care) is kept only when the
+model's quote is on that page word for word. Blocker sentences and step captions are written by the
+program from a fixed list; evidence is the page's own words or what the program measured.
+
+**Costs.** One model call per step. Measured on 29 November 2026 with the real browser and
+`claude-opus-5-5`: 0.002 to 0.017 USD a run on the small test sites and on intheanswer.ca (one or two
+calls each). A real clinic page is larger: expect roughly 0.01 to 0.02 USD a step, so about 0.10 to 0.30
+USD for a run of 6 to 15 steps. Pictures and frames are small JPEGs in report storage
+(`patient-test/<run id>/`), at most 15 pictures and 60 frames a run.
+
+**Try it** (test mode; needs a local database with the line switched on there):
+```
+npx tsx --env-file-if-exists=.env.local scripts/patient-test.ts --site calendar
+npx tsx --env-file-if-exists=.env.local scripts/patient-test.ts https://intheanswer.ca
+```
+`--site` starts an invented clinic site on this machine (calendar, form, phone, nothing, login, trap,
+provider). The script writes its pictures under `output/patient-test/`, never to shared storage.
+As a job: kind `patient_test_run`, payload `{ clinicId?, website?, taskId? }`.
+
+**How to pause.** It is off until someone turns it on. To turn it off again:
+`update app_settings set patient_test_enabled = false`. The global kill switch (Portal > Settings >
+Stop all sending now) stops it too, and so does reaching either spend cap. A switch on the Settings
+page comes with the portal work for this line.
+
+**Tests** (`tests/patientTest.test.ts`, test sites in `tests/fixtures/bookingSites.ts`): no form is sent
+and no slot is held, also when the scripted model asks for it and when something presses them directly
+(the test server counts requests that are not plain reads: zero); robots.txt and opt-outs; the page and
+time limits; 30 days; the spend cap; the switches; test mode; facts need a word-for-word quote. The
+same cases run in a real browser when a Chrome is found on the machine.
+
+Migration: `supabase/migrations/20261130000002_patient_test.sql` (additive: the tables above, `clips`,
+`episodes`, `patient_tasks`, three settings, and `campaign_line` on messages, letters and requests).
 
 ## Payments and delivery (phase 5)
 
