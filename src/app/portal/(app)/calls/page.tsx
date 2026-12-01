@@ -179,6 +179,7 @@ export default async function CallsPage(props: PageProps<"/portal/calls">) {
                     <span className={`pill ${st.cls}`}>{st.t}</span>{" "}
                     {c.outcome ? <span className="pill">{OUTCOME[c.outcome] ?? c.outcome.replace(/_/g, " ")}</span> : null}
                     {c.dry_run && c.direction === "outbound" && c.status === "completed" ? <span className="pill pill-warn">Dry run</span> : null}
+                    {c.is_test ? <span className="pill pill-warn">Test call: ours, not a clinic</span> : null}
                   </span>
                 </div>
                 <div className="small muted">

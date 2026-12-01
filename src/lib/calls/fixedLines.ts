@@ -31,6 +31,15 @@ export interface FixedLine {
 }
 
 export const MAX_FIXED_PER_TURN = 2;
+/** About 25 seconds of speech. A second fixed line that would take a turn past it waits for the next turn. */
+export const MAX_FIXED_CHARS = 460;
+
+/** The keys that fit in one turn: the first always, a second only while the two stay short. */
+export function fitInOneTurn(keys: string[], say: (key: string) => string): string[] {
+  let out = keys;
+  while (out.length > 1 && out.map(say).join(" ").length > MAX_FIXED_CHARS) out = out.slice(0, -1);
+  return out;
+}
 
 // ---------------------------------------------------------------------------
 // Telling a number from talk
@@ -69,30 +78,95 @@ function saysResult(sentence: string): boolean {
 }
 
 export interface OwnWords {
-  /** What is left of the model's line once every sentence with a number or a result is taken out. May be empty. */
+  /** What is left of the model's line once every sentence with a number, a result or a description of our services is taken out. May be empty. */
   kept: string;
   /** The sentences taken out, as the model wrote them. */
   dropped: string[];
   /** What the dropped sentences were about, to choose a fixed line when the model chose none. */
-  about: { result: boolean; money: boolean };
+  about: { result: boolean; money: boolean; service: boolean };
+  /** The sentences that described our services, joined: read to find the approved line they were reaching for. */
+  serviceText: string;
 }
+
+// ---------------------------------------------------------------------------
+// What our services do: never in the model's own words (owner's rule, 30 November 2026)
+// ---------------------------------------------------------------------------
+
+/** Who the sentence is about: us, a plan, the service. */
+const ABOUT_US = /\b(?:we|we'll|we'd|we've|we're|our|ours|in the answer|the (?:visibility|growth|transformation) plan|visibility|growth|transformation|the plan|the plans|the service|the full report|ansa)\b/i;
+/** Words that say what a service does, includes or delivers. */
+const SERVICE_WORD =
+  /\b(?:tests?|tested|testing|retest\w*|rebuil[dt]\w*|buil[dt]\w*|redesign\w*|set(?:s|ting)? (?:\w+ ){0,2}up|publish\w*|fix(?:es|ed|ing)?|monitor\w*|manag\w+|handl\w+|host\w*|maintain\w*|writ(?:e|es|ing)|wrote|creat\w+|design\w*|connect\w*|integrat\w+|tak(?:e|es|ing) over|answers? (?:the |your |after[- ]hours )?(?:phones?|calls)|tak(?:e|es|ing) (?:messages|bookings)|books?|draft\w*|includ\w+|cover(?:s|ed|ing)?|comes? with|offer(?:s|ed|ing)?|provid\w+|deliver\w*|receptionist|answer pages?|listings?|fix files?|review requests?|reply drafts?|custom tools?|warranty|optimi[sz]\w+|seo|marketing|advertis\w+|ads|can do|what we do|specializ\w+|speciali[sz]e)\b/i;
+/** "It includes...", "That covers...": a description carried over from the sentence before. */
+const CARRIED = /^(?:it|that|this|they|these|both|each)\b[^.?!]*\b(?:includes?|covers?|comes? with|gives? you|adds?|handles?|answers?|books?|takes?)\b/i;
+/** An offer to explain or to send is not a description: "I can go through what Growth includes." */
+const OFFERS_TO_EXPLAIN = /\b(?:i can|i could|i'll|i will|let me|happy to|glad to)\b[^.?!]*\b(?:explain|go through|walk you through|tell you|describe|email|send|check|pass)\b/i;
+
+/** Does this sentence say, as a statement, what our services do, include or can do? */
+export function describesService(sentence: string): boolean {
+  if (/\?\s*$/.test(sentence)) return false; // a question asks; it does not describe
+  if (DISCLAIMS.test(sentence) || OFFERS_TO_EXPLAIN.test(sentence)) return false;
+  return (ABOUT_US.test(sentence) && SERVICE_WORD.test(sentence)) || CARRIED.test(sentence);
+}
+
+/** Is the caller asking about us: what we do, sell, include or can do? */
+export function asksAboutUs(heard: string): boolean {
+  return /\b(?:do you|can you|could you|will you|would you|are you|have you|does (?:it|that|the plan|your)|is (?:it|that|there)|what (?:do|does|is|are|about|else)|how (?:do|does|much|long)|who (?:are|is)|your (?:service|services|plan|plans|company|team|work|receptionist|price|prices))\b/i.test(heard)
+    && /\b(?:you|your|yours|it|plan|plans|service|services|in the answer|include[sd]?|offer|cost|price)\b/i.test(heard);
+}
+
+/**
+ * The approved line a cut description was reaching for, by what the caller asked and what the model
+ * wrote: who we are, what we do, what a plan includes, the bridge for a problem already on record.
+ * When none fits, the owner's line for a question nothing answers.
+ */
+export function approvedLineFor(o: { heard: string; wrote: string; bridges: string[]; has: (key: string) => boolean }): string | null {
+  const pick = (key: string) => (o.has(key) ? key : null);
+  if (/\bwho (?:are you|is this|am i (?:speaking|talking) (?:to|with))\b/i.test(o.heard)) return pick("who_is_calling") ?? pick("no_answer");
+  if (/\bwhat (?:is it (?:that )?|else |exactly )?(?:do|does) (?:you|your company|in the answer)(?: guys)? do\b|\bwhat (?:do|does) (?:you|in the answer) (?:guys )?(?:do|offer|sell)\b|\bwhat is in the answer\b/i.test(o.heard)) return pick("what_we_do") ?? pick("no_answer");
+  const text = `${o.heard} ${o.wrote}`;
+  for (const plan of ["transformation", "growth", "visibility"]) {
+    if (new RegExp(`\\b${plan}\\b`, "i").test(text) && o.has(`includes_${plan}`)) return `includes_${plan}`;
+  }
+  if (/\bfull report\b/i.test(text) && o.has("includes_report")) return "includes_report";
+  for (const key of o.bridges) if (o.has(key)) return key;
+  return pick("no_answer");
+}
+
+/** What the program says when a caller asks about our services and no approved line answers it. The owner's words. */
+export const NO_ANSWER_LINE = "I don't want to guess on that. I can have the founder call or email you with the answer.";
+
+const sameWords = (s: string) => s.toLowerCase().replace(/[’‘]/g, "'").replace(/[^a-z0-9' ]+/g, " ").replace(/\s+/g, " ").trim();
 
 /**
  * The model's own words, without any sentence that states a number or a
  * result. Those are said only as fixed lines; a model sentence that tries is
  * simply not spoken, and the rest of the line is.
  */
-export function ownWords(text: string): OwnWords {
+export function ownWords(text: string, approved: string[] = []): OwnWords {
+  // A fixed line the model wrote out word for word is the approved wording: it stays.
+  const asWritten = new Set(approved.flatMap((a) => a.split(/(?<=[.?!])\s+/)).map(sameWords).filter(Boolean));
   const kept: string[] = [];
   const dropped: string[] = [];
+  const service: string[] = [];
   for (const sentence of text.split(/(?<=[.?!])\s+/).map((s) => s.trim()).filter(Boolean)) {
-    (saysNumber(sentence) || saysResult(sentence) ? dropped : kept).push(sentence);
+    if (asWritten.has(sameWords(sentence))) { kept.push(sentence); continue; }
+    // a number or a result first: "we tested six questions and you were not recommended" is a result, not a service
+    const figure = saysNumber(sentence) || saysResult(sentence);
+    const describes = !figure && describesService(sentence);
+    if (describes) service.push(sentence);
+    (figure || describes ? dropped : kept).push(sentence);
   }
   const all = dropped.join(" ");
   return {
     kept: kept.join(" "),
     dropped,
-    about: { result: RESULT_WORD.test(all) && !BOOKING_WORD.test(all), money: /\b(?:dollars?|price[ds]?|cost[s]?|fee[s]?|a month|monthly|setup|cad)\b|\$/i.test(all) },
+    about: {
+      result: RESULT_WORD.test(all) && !BOOKING_WORD.test(all) && !service.length,
+      money: /\b(?:dollars?|price[ds]?|cost[s]?|fee[s]?|a month|monthly|setup|cad)\b|\$/i.test(all),
+      service: service.length > 0,
+    },
+    serviceText: service.join(" "),
   };
 }
 
@@ -183,8 +257,8 @@ export function offerFixed(has: string | null, s: Switches): { fixed: FixedLine[
     });
     const items = tierIncludes(k, s).map((x) => x.charAt(0).toLowerCase() + x.slice(1).replace(/\.$/, ""));
     const includes = `${cap(t.inSentence)} ${t.kind === "one_time" ? "include" : "includes"}: ${items.length > 1 ? `${items.slice(0, -1).join("; ")}; and ${items[items.length - 1]}` : items.join("")}.`;
-    if (hasNumber(includes)) fixed.push({ key: `includes_${k}`, when: `what ${t.inSentence} ${t.kind === "one_time" ? "include" : "includes"}`, say: spoken(includes) });
-    else plain.push(`${t.summary} ${includes}`);
+    // what a plan includes is what our service does: always a fixed line, number or no number
+    fixed.push({ key: `includes_${k}`, when: `what ${t.inSentence} ${t.kind === "one_time" ? "include" : "includes"}`, say: spoken(includes) });
   }
   if (offered.length) {
     fixed.push({ key: "tax", when: "whether tax is added", say: priceNote() });
@@ -199,26 +273,54 @@ export function offerFixed(has: string | null, s: Switches): { fixed: FixedLine[
   return { fixed, plain };
 }
 
-/** Lines of ours with no key yet: the ones that carry a number get one, the rest stay background the model may put in its own words. */
+/**
+ * Lines of ours with no key yet. Each gets one: how we work, how buying works and who we are all say
+ * what our service does, so none of them is left for the model's own words.
+ */
 export function split(lines: string[], prefix: string): { fixed: FixedLine[]; plain: string[] } {
-  const fixed: FixedLine[] = [];
-  const plain: string[] = [];
-  for (const l of lines) {
-    if (hasNumber(l)) fixed.push({ key: `${prefix}${fixed.length + 1}`, say: spoken(l) });
-    else plain.push(l);
-  }
-  return { fixed, plain };
+  return { fixed: lines.map((l, i) => ({ key: `${prefix}${i + 1}`, say: spoken(l) })), plain: [] };
 }
 
-/** Approved answers that carry a number are said as written; the others may be put in the model's words, as before. */
-export function answerFixed(answers: { key?: string; question: string; answer: string }[]): { fixed: FixedLine[]; plain: { question: string; answer: string }[] } {
+/**
+ * An answer the owner wrote for an email, in the first person ("I store only..."), as the assistant
+ * says it for the company ("We store only..."). Nothing else in it is changed.
+ */
+export function forPhone(text: string): string {
+  return text
+    .replace(/\bI am\b/g, "we are").replace(/\bI'm\b/g, "we're").replace(/\bI was\b/g, "we were")
+    .replace(/\bI've\b/g, "we've").replace(/\bI'll\b/g, "we'll").replace(/\bI'd\b/g, "we'd")
+    .replace(/\bI\b/g, "we").replace(/\bmy\b/g, "our").replace(/\bMy\b/g, "Our").replace(/\bme\b/g, "us").replace(/\bmine\b/g, "ours").replace(/\bmyself\b/g, "ourselves")
+    .replace(/(^|[.?!]["”]?\s+)we\b/g, (_m, before: string) => `${before}We`);
+}
+
+/** Answers that only make sense in an email are not said on a call; who is calling is the line below instead. */
+const NOT_FOR_A_CALL = new Set(["who_are_you"]);
+
+/**
+ * Every approved answer, on every call, said as the owner wrote it (an answer written for email is
+ * put in the company's voice by `forPhone`). The model asks for one by its key; it never rewords one.
+ */
+export function answerFixed(answers: { key?: string; channel?: string; question: string; answer: string }[]): { fixed: FixedLine[]; plain: { question: string; answer: string }[] } {
   const fixed: FixedLine[] = [];
-  const plain: { question: string; answer: string }[] = [];
   answers.forEach((a, i) => {
-    if (hasNumber(a.answer)) fixed.push({ key: `answer_${a.key ?? i + 1}`, when: `they say: "${a.question}"`, say: spoken(a.answer) });
-    else plain.push({ question: a.question, answer: a.answer });
+    if (a.key && NOT_FOR_A_CALL.has(a.key)) return;
+    fixed.push({ key: `answer_${a.key ?? i + 1}`, when: `they say or ask: "${a.question}"`, say: spoken(a.channel === "phone" ? a.answer : forPhone(a.answer)) });
   });
-  return { fixed, plain };
+  return { fixed, plain: [] };
+}
+
+/** The bridge for each problem a caller may have shown: said only by its key, and only once their own words pointed to it. */
+export function bridgeFixed(bridges: { pain: string; line: string }[]): FixedLine[] {
+  return bridges.map((b) => ({ key: `bridge_${b.pain}`, when: `the one sentence on what we do about ${b.pain.replace(/_/g, " ")}, only after their own answer showed that problem`, say: b.line }));
+}
+
+/** What we do, in one line, for "what else do you do?"; and the line for a question no approved line answers. */
+export function serviceFixed(positioning: string, who: { voiceName: string; company: string }): FixedLine[] {
+  return [
+    { key: "what_we_do", when: 'they ask what we do, or "what else do you do?"', say: positioning },
+    { key: "who_is_calling", when: 'they ask "who are you?" or "who is this?"', say: `I'm ${who.voiceName}, the AI assistant from In The Answer. ${who.company}` },
+    { key: "no_answer", when: "they ask something about our services that no line here answers", say: NO_ANSWER_LINE },
+  ];
 }
 
 /**

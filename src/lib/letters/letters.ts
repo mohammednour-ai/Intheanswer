@@ -45,7 +45,7 @@ const mayGetLetter = (sql: Sql, afterDays: number) => sql`
   and not exists (select 1 from messages m where m.clinic_id = c.id and (m.replied_at is not null or m.complained_at is not null))
   and not exists (select 1 from inbound_messages i where i.clinic_id = c.id)
   and not exists (select 1 from reports r where r.clinic_id = c.id and (r.view_count > 0 or r.first_viewed_at is not null))
-  and not exists (select 1 from calls k where k.clinic_id = c.id)
+  and not exists (select 1 from calls k where k.clinic_id = c.id and not k.is_test)
   and not exists (select 1 from call_suppressions k where k.clinic_id = c.id)
   and not exists (select 1 from orders o where o.clinic_id = c.id)
   and not exists (select 1 from subscriptions s where s.clinic_id = c.id)

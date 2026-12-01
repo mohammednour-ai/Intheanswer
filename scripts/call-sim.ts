@@ -22,7 +22,8 @@ import { sampleTeaser } from "../src/lib/reports/sample";
 import { DEFAULT_SWITCHES, TIERS, isOnlineTier, offeredTo, type OnlineTier, type PillarKey } from "../src/lib/offer";
 import { allowedAmounts, briefForClinic, fixedFor, generalBrief, offerLines, playbookFor, teaserLines, type CallBrief } from "../src/lib/calls/brief";
 import { claudeBrain, claudeReviewer, voiceModel, type TranscriptLine } from "../src/lib/calls/agent";
-import { MAX_FIXED_PER_TURN, ownWords } from "../src/lib/calls/fixedLines";
+import { MAX_FIXED_PER_TURN, approvedLineFor, asksAboutUs, asksIfBookingIsReal, fitInOneTurn, ownWords } from "../src/lib/calls/fixedLines";
+import { PAIN_PILLAR, PILLAR_WORDS } from "../src/lib/calls/playbook";
 import { FALLBACK_LINE, checkSpoken, hearsOptOut } from "../src/lib/calls/guard";
 import { ASKS_TO_SEND, LINES, MAX_NAME_MISSES, inboundGreeting, outboundGreeting } from "../src/lib/calls/engine";
 import { BUYING_LINES, PAINS, checkPlaybook, fixedSentences, linkSent, readBack, type Pain } from "../src/lib/calls/playbook";
@@ -173,15 +174,32 @@ async function main() {
     // words, and a sentence of its own that states a number or a result is cut.
     const fixedByKey = new Map((brief.fixed ?? []).map((f) => [f.key, f.say]));
     let keys = leaving ? [] : [...new Set(turn.lines ?? [])].filter((k) => fixedByKey.has(k)).slice(0, MAX_FIXED_PER_TURN);
-    const own = fixedByKey.size ? ownWords(turn.say) : { kept: turn.say, dropped: [] as string[], about: { result: false, money: false } };
+    const own = fixedByKey.size
+      ? ownWords(turn.say, [...fixedByKey.values()])
+      : { kept: turn.say, dropped: [] as string[], about: { result: false, money: false, service: false }, serviceText: "" };
+    // "Is AI booking real yet?" has one approved answer; a description of our services is never the model's own.
+    if (fixedByKey.has("booking_today") && !leaving && asksIfBookingIsReal(heard)) {
+      const kept = own.kept.split(/(?<=[.?!])\s+/).map((x) => x.trim()).filter(Boolean);
+      own.dropped.push(...kept.filter((x) => !/\?$/.test(x)));
+      own.kept = kept.filter((x) => /\?$/.test(x)).join(" ");
+      keys = ["booking_today"];
+    }
+    if (own.about.service && !keys.length && !leaving && asksAboutUs(heard)) {
+      const onRecord = st.pains.filter((p) => PILLAR_WORDS[PAIN_PILLAR[p]]?.test(own.serviceText)).map((p) => `bridge_${p}`);
+      const key = approvedLineFor({ heard, wrote: own.serviceText, bridges: onRecord, has: (k) => fixedByKey.has(k) });
+      if (key) keys = [key];
+    }
     if (own.dropped.length && !keys.length && !leaving && own.about.result && fixedByKey.has("headline") && !st.fixedSaid.includes("headline")) keys = ["headline"];
+    keys = fitInOneTurn(keys, (k) => fixedByKey.get(k)!);
     let fixedPart = keys.map((k) => fixedByKey.get(k)!).join(" ");
+    if (fixedPart.trim().endsWith("?")) own.kept = "";
     let checked = own.kept.trim() ? checkSpoken(own.kept, brief)
       : fixedPart ? { ok: true, text: "", flags: [] }
+      : own.about.service ? { ok: true, text: "Let me stay with what's in your report. What would you like to hear more about?", flags: [] }
       : own.dropped.length ? { ok: true, text: LINES.exactly, flags: [] }
       : checkSpoken(turn.say, brief);
     const whole = () => [fixedPart, checked.text].filter(Boolean).join(" ");
-    let note = own.dropped.length ? `cut from the model's own words (a number or a result): ${own.dropped.join(" ")}` : "";
+    let note = own.dropped.length ? `cut from the model's own words (${own.about.service ? "it described our services" : "a number or a result"}): ${own.dropped.join(" ")}` : "";
     if (checked.ok && brief.playbook) {
       const pst = { pains: st.pains, buyingSignal: st.buying, declined: st.declined, pillarsNamed: st.pillars, reassured: st.reassured };
       const all = checkPlaybook(whole(), pst, brief.playbook.switches);

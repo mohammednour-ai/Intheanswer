@@ -68,7 +68,7 @@ export async function outreachResults(by: Period, now = new Date()): Promise<{ r
       (select count(distinct v.clinic_id) from views v where v.t >= p.s and v.t < p.e)::int as viewers,
       (select count(distinct v.clinic_id) from views v where v.t >= p.s and v.t < p.e
          and exists (select 1 from views w where w.clinic_id = v.clinic_id and w.d < v.d))::int as returning,
-      (select count(*) from calls c where c.status = 'completed' and not c.dry_run and c.phone <> all(${owner}::text[])
+      (select count(*) from calls c where c.status = 'completed' and not c.dry_run and not c.is_test and c.phone <> all(${owner}::text[])
          and (c.started_at at time zone ${tz}) >= p.s and (c.started_at at time zone ${tz}) < p.e)::int as calls,
       (select count(*) from letters l where l.status = 'sent' and l.live
          and (l.sent_at at time zone ${tz}) >= p.s and (l.sent_at at time zone ${tz}) < p.e)::int as letters,
@@ -87,7 +87,7 @@ export async function outreachResults(by: Period, now = new Date()): Promise<{ r
       (select count(*) from inbound_messages where clinic_id is not null and classification in ('not_interested', 'unsubscribe'))::int as negative,
       (select count(distinct clinic_id) from (${realViews(tz)}) v)::int as viewers,
       (select count(*) from (select clinic_id from (${realViews(tz)}) v group by clinic_id having count(distinct d) > 1) x)::int as returning,
-      (select count(*) from calls where status = 'completed' and not dry_run and phone <> all(${owner}::text[]))::int as calls,
+      (select count(*) from calls where status = 'completed' and not dry_run and not is_test and phone <> all(${owner}::text[]))::int as calls,
       (select count(*) from letters where status = 'sent' and live)::int as letters,
       (select count(*) from orders where paid_at is not null)::int as purchases`;
   const { first_emails, ...totals } = t;

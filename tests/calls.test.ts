@@ -11,8 +11,8 @@ import { normalizeCanadianPhone, spokenCode, speakablePhone } from "@/lib/calls/
 import { sayAndHangUp, sayAndListen } from "@/lib/calls/twiml";
 import { checkSpoken, hearsOptOut, FALLBACK_LINE } from "@/lib/calls/guard";
 import { agentBriefText, allowedAmounts, briefForClinic, briefText, generalBrief, offerLines } from "@/lib/calls/brief";
-import { BOOKING_TODAY_GENERAL, PATIENT_TEST_SPOKEN, asksIfBookingIsReal, bookingTodayFixed, hasNumber, ownWords, patientTestFixed } from "@/lib/calls/fixedLines";
-import { numberAnswer, reviewTranscript, systemPrompt, type Brain, type AgentTurn, type TranscriptLine } from "@/lib/calls/agent";
+import { BOOKING_TODAY_GENERAL, PATIENT_TEST_SPOKEN, asksIfBookingIsReal, bookingTodayFixed, describesService, fitInOneTurn, forPhone, hasNumber, ownWords, patientTestFixed } from "@/lib/calls/fixedLines";
+import { REVIEW_SYSTEM, numberAnswer, reviewTranscript, systemPrompt, type Brain, type AgentTurn, type TranscriptLine } from "@/lib/calls/agent";
 import { callsStartedToday, isPhoneSuppressed, suppressPhone } from "@/lib/calls/rules";
 import { dialAsPerson, finishPersonCall, listCallbacks, listRefusals, promisesCall, recordCallbackRequest } from "@/lib/calls/callbacks";
 import { requestQuote } from "@/lib/payments/checkout";
@@ -20,7 +20,9 @@ import { callOffer, cancelCall, consentWording, ensureCallCode, requestCall, sch
 import { callLinkHtml } from "@/lib/calls/reportLink";
 import { findClinics, rankClinics, wordLikeness } from "@/lib/calls/lookup";
 import { CALL_VOICES, DEFAULT_CALL_VOICE, resolveVoice } from "@/lib/calls/voices";
-import { callFollowUp, callHousekeeping, inboundGreeting, onAmd, onAnswer, onIncoming, onStatus, onTurn, outboundGreeting, placeCall, reviewCall, setBrain, setReviewer } from "@/lib/calls/engine";
+import { TEST_CALL_PREFIX, callFollowUp, callHousekeeping, inboundGreeting, isTestCallSid, onAmd, onAnswer, onIncoming, onStatus, onTurn, outboundGreeting, placeCall, reviewCall, setBrain, setReviewer } from "@/lib/calls/engine";
+import { listCalls } from "@/lib/calls/queries";
+import { outreachResults } from "@/lib/portal/results";
 import { ICE_BREAKERS, PAINS, bridgeFor, checkPlaybook, iceBreaker, linkSent, painsOffered, type PlaybookState } from "@/lib/calls/playbook";
 import { DEFAULT_SWITCHES, PILLAR_ORDER, PROMISE_ORDER, readBack, reassurance, type Switches } from "@/lib/offer";
 import { makeClinic, resetData } from "./helpers";
@@ -1427,7 +1429,7 @@ describe("every number is a fixed line", () => {
     const r = await clinicWithReport();
     const b = (await briefForClinic(r.clinicId))!;
     const prompt = systemPrompt(b, "outbound", "asked");
-    expect(prompt).toContain("# Numbers and results: never in your own words");
+    expect(prompt).toContain("# Numbers, results and what we do: never in your own words");
     expect(prompt).toContain('put "headline" in lines');
     expect(prompt).not.toContain('prices as "200 dollars"');
     // the after-call review reads the whole brief, fixed lines included, so a fixed line is supported as it stands
@@ -1556,5 +1558,185 @@ describe("the booking test on a call: one fixed line per outcome", () => {
     for (const fine of ["Are you accepting new patients?", "We do not collect patient information.", "No one can say whether you lose patients because of it."]) {
       expect(checkSpoken(fine, brief).flags.map((f) => f.code), fine).not.toContain("lost_business_claim");
     }
+  });
+});
+
+// Owner's rule of 30 November 2026: the assistant never describes what our services can do in its own words.
+describe("what our services do is said only in the approved words", () => {
+  beforeEach(goLive);
+
+  it("puts every approved answer, bridge and plan on every call, also for a caller we cannot place", async () => {
+    const b = await generalBrief();
+    const keys = b.fixed!.map((f) => f.key);
+    for (const k of ["answer_data_use", "answer_guarantee", "answer_how_email", "answer_leaving", "answer_no_time", "answer_receptionist_safe", "answer_send_something", "answer_too_expensive", "answer_web_company", "answer_what_tested"]) {
+      expect(keys, k).toContain(k);
+    }
+    // the price answer names the plan that is only ever quoted: each plan's price is its own line instead
+    expect(keys).not.toContain("answer_price");
+    for (const k of ["price_visibility", "price_growth", "includes_visibility", "includes_growth", "includes_transformation", "what_we_do", "who_is_calling", "no_answer", "booking_today", "bridge_missed_calls", "bridge_old_website", "bridge_reviews", "bridge_too_many_vendors", "bridge_not_in_ai_answers"]) {
+      expect(keys, k).toContain(k);
+    }
+    // nothing about our services is left for the model's own words
+    expect(b.plain).toEqual({ report: [], offers: [], company: [], answers: [] });
+    const say = Object.fromEntries(b.fixed!.map((f) => [f.key, f.say]));
+    expect(say.no_answer).toBe("I don't want to guess on that. I can have the founder call or email you with the answer.");
+    // an answer written for an email, in the owner's first person, is said for the company
+    expect(say.answer_data_use).toBe("We store only what is public on your website and what the AI assistant answered, so the report can show its evidence. We do not collect patient information. The privacy page at intheanswer dot c a/privacy has the details.");
+    expect(say.answer_how_email).toContain("If you would prefer not to hear from us");
+    expect(say.answer_how_email).toContain("and we will not contact you again.");
+    expect(say.answer_what_tested).toMatch(/^We asked an AI assistant/);
+    // one written for a call is said exactly as written
+    expect(say.answer_send_something).toBe("Of course. Shall I email the report and the plans to the address your report was sent to?");
+    expect(say.who_is_calling).toMatch(/^I'm Ansa, the AI assistant from In The Answer\. In The Answer is an Ontario company/);
+    expect(forPhone("I am sure. I'm here, and my team and I will help. Ask me.")).toBe("We are sure. We're here, and our team and we will help. Ask us.");
+    // a clinic's own call has the same ones
+    const own = (await briefForClinic((await clinicWithReport()).clinicId))!.fixed!.map((f) => f.key);
+    for (const k of keys.filter((x) => x.startsWith("answer_") || x.startsWith("bridge_") || x === "no_answer")) expect(own, k).toContain(k);
+  });
+
+  it("knows a description of our services from talk about the call", () => {
+    for (const s of [
+      "It is, and our AI phone receptionist can take bookings and messages after hours or when the front desk is busy.",
+      "Yes, we handle SEO for labs too.", "We rebuild the site and keep it fast.", "Growth covers the website and the phones.",
+      "It includes everything in Visibility.", "Our team can set that up quickly.", "We also offer ads management.",
+    ]) expect(describesService(s), s).toBe(true);
+    for (const s of [
+      "Got it.", "Would you like me to explain what Growth includes?", "I can go through what the plan covers.", "We won't call this number again.",
+      "I'll have it sent to the address your report went to.", "No one can guarantee what an AI assistant will say.", "What happens when someone calls after hours?",
+      "Thanks for calling. What would you like to know first?", "That makes sense.",
+    ]) expect(describesService(s), s).toBe(false);
+    // a fixed line written out word for word is the approved wording, and stays
+    const bridge = "We rebuild the site fully, keep it fast and current, and you request changes by text or email.";
+    expect(ownWords(`Right. ${bridge}`, [bridge])).toMatchObject({ kept: `Right. ${bridge}`, dropped: [] });
+    expect(ownWords(`Right. ${bridge}`)).toMatchObject({ kept: "Right.", about: { service: true } });
+  });
+
+  // The call of 30 November 2026 on the live line, as it happened: an unknown caller, two questions.
+  it("regression: the unknown caller who asked the price and then 'Is AI booking real yet?'", async () => {
+    await onIncoming({ callSid: "CAregress1", from: "anonymous" });
+    const c = await onlyCall();
+    script = [
+      line("Is that the plan you're looking at for your clinic, or would you like me to explain what it includes?", "continue", { stage: "offer", buying_signal: true, lines: ["price_growth"] }),
+      line("It is, and our AI phone receptionist can take bookings and messages after hours or when the front desk is busy. It says it is an AI. Is booking something you're looking at for your clinic?", "continue", { stage: "offer" }),
+    ];
+    const price = await onTurn(c.token, { speech: "What does the Growth plan cost?" });
+    expect(price).toContain("The Growth plan is 450 dollars a month plus 500 dollars setup, with a 6-month minimum, then month to month. Is that the plan you&apos;re looking at for your clinic");
+    const real = await onTurn(c.token, { speech: "Is AI booking real yet?" });
+    expect(real).toContain("It has started in some markets and categories. For Canadian clinics it is early.");
+    expect(real).toContain("Is booking something you&apos;re looking at for your clinic?");
+    expect(real).not.toContain("It is, and");
+    expect(real).not.toContain("receptionist");
+    expect(real).not.toContain("It says it is an AI");
+  });
+
+  it("says the owner's line when a caller asks about a service no approved line covers", async () => {
+    await onIncoming({ callSid: "CAregress2", from: "anonymous" });
+    const c = await onlyCall();
+    script = [
+      line("Yes, we handle SEO for dental labs too, and our team can set that up quickly."),
+      line("Growth covers a rebuilt website and an AI receptionist for missed calls.", "continue", { stage: "offer", buying_signal: true }),
+      line("We are a team of marketers who build clinic websites.", "continue"),
+      line("We also rebuild websites and connect your booking system.", "continue"),
+    ];
+    const guess = await onTurn(c.token, { speech: "Do you also do SEO for dental labs?" });
+    expect(guess).toContain("I don&apos;t want to guess on that. I can have the founder call or email you with the answer.");
+    expect(guess).not.toContain("SEO for dental labs too");
+    const t = await turns(c.id);
+    expect(t.at(-1)!.blocked_text).toContain("we handle SEO for dental labs too");
+
+    // asked what a plan includes, and answered in its own words: the plan's approved line is said instead
+    const plan = await onTurn(c.token, { speech: "What does Growth include?" });
+    expect(plan).toContain("The Growth plan includes: everything in Visibility;");
+    expect(plan).not.toContain("Growth covers a rebuilt website");
+
+    // asked who we are: the line for that
+    const who = await onTurn(c.token, { speech: "Sorry, who are you again?" });
+    expect(who).toContain("I&apos;m Ansa, the AI assistant from In The Answer.");
+    expect(who).not.toContain("team of marketers");
+
+    // nobody asked: back to the report, and nothing about our services is said
+    const unasked = await onTurn(c.token, { speech: "Okay." });
+    expect(unasked).toContain("Let me stay with what&apos;s in your report.");
+    expect(unasked).not.toContain("rebuild websites");
+    expect((await call(c.id)).status).toBe("in_progress"); // none of this is a wording strike: the call goes on
+  });
+
+  // Heard in a simulated call with the real model on 30 November 2026.
+  it("adds no second question after an approved answer that asks one, and keeps a turn to one long line", async () => {
+    await onIncoming({ callSid: "CAregress3", from: "anonymous" });
+    const c = await onlyCall();
+    script = [
+      line("Would it help to hear how a call gets handed over to your team?", "continue", { lines: ["answer_receptionist_safe"] }),
+      line("Is the after-hours side the main thing you'd want covered?", "continue", { stage: "offer", buying_signal: true, lines: ["price_growth", "includes_growth"] }),
+    ];
+    const safe = await onTurn(c.token, { speech: "Is an AI phone agent safe with patients?" });
+    expect(safe).toContain("Would it help to hear how a call is handed over?</Say>");
+    expect(safe).not.toContain("gets handed over to your team");
+    const cost = await onTurn(c.token, { speech: "What would the phone part cost, and what's in it?" });
+    expect(cost).toContain("The Growth plan is 450 dollars a month plus 500 dollars setup, with a 6-month minimum, then month to month. Is the after-hours side the main thing you&apos;d want covered?");
+    expect(cost).not.toContain("The Growth plan includes:"); // the long second line waits for the next turn
+    expect(fitInOneTurn(["a", "b"], () => "short")).toEqual(["a", "b"]);
+  });
+
+  it("tells the model and the after-call reviewer the rule", async () => {
+    const prompt = systemPrompt(await generalBrief(), "inbound", "They phoned us.");
+    expect(prompt).toContain("# Numbers, results and what we do: never in your own words");
+    expect(prompt).toContain("Never describe what In The Answer does, sells, includes or can do in your own words");
+    expect(prompt).toContain('put "no_answer" in lines');
+    expect(prompt).toContain("- [bridge_missed_calls]");
+    expect(REVIEW_SYSTEM).toContain("describes what In The Answer's services do, include, deliver or can do");
+    expect(REVIEW_SYSTEM).toContain("a service claim not taken from the approved lines");
+  });
+});
+
+// The signed calls we make ourselves to check the line after a deploy (owner, 30 November 2026):
+// out of the reports, no alert emails.
+describe("our own test calls", () => {
+  beforeEach(goLive);
+
+  it("marks a call whose id starts with the test prefix, and no other", async () => {
+    await onIncoming({ callSid: `${TEST_CALL_PREFIX}abc123`, from: "+15005550006" });
+    await onIncoming({ callSid: "CA0123456789abcdef0123456789abcdef", from: "+14165550123" });
+    expect(await db()`select provider_call_sid, is_test from calls order by created_at`).toEqual([
+      { provider_call_sid: `${TEST_CALL_PREFIX}abc123`, is_test: true },
+      { provider_call_sid: "CA0123456789abcdef0123456789abcdef", is_test: false },
+    ]);
+    expect(isTestCallSid("CAsetuptest1")).toBe(true);
+    expect(isTestCallSid("CAdeadbeef")).toBe(false);
+    expect(isTestCallSid(null)).toBe(false);
+  });
+
+  it("raises no task, sends no alert or email, suppresses nothing and stays out of the results", async () => {
+    const r = await clinicWithReport();
+    const code = await ensureCallCode(r.reportId);
+    await onIncoming({ callSid: `${TEST_CALL_PREFIX}live1`, from: "+15005550006" });
+    const c = await onlyCall();
+    await onTurn(c.token, { digits: code }); // a test call may use a real clinic's report
+    script = [
+      line("I'll pass that on. Sam Owner will call you back at this number.", "continue", { handoff_note: "Wants a person to explain the prices.", callback_ok: true }),
+      line("I'll have it sent to the address your report went to.", "continue", { send: "report" }),
+      line("Understood. We won't contact you again, by phone or by email. Goodbye.", "do_not_contact"),
+    ];
+    await onTurn(c.token, { speech: "Could a person explain the prices to me?" });
+    await onTurn(c.token, { speech: "Email me the report as well." });
+    await onTurn(c.token, { speech: "Actually, never contact us again." });
+    await onStatus({ sid: `${TEST_CALL_PREFIX}live1` }, { status: "completed", durationSeconds: 40 });
+    setReviewer(async () => ({ review: { summary: "A test of the line.", outcome: "wants_person", follow_up: "Call them.", unsupported: [{ said: "x", issue: "y" }], clinic_summary: null }, usage: null, costUsd: 0 }));
+    await reviewCall(c.id);
+
+    expect(await db()`select 1 from owner_tasks`).toHaveLength(0);
+    expect(await db()`select 1 from messages where type in ('owner_alert', 'requested_on_call')`).toHaveLength(0);
+    expect(await db()`select 1 from call_consents where caller='person'`).toHaveLength(0);
+    expect(await db()`select 1 from call_suppressions`).toHaveLength(0);
+    expect((await db()`select status::text from clinics where id=${r.clinicId}`)[0].status).toBe("contacted"); // the clinic is untouched
+    // the call itself keeps what happened, so the test can be read afterwards
+    const after = await call(c.id);
+    expect(after).toMatchObject({ status: "completed", outcome: "no_contact_wanted", summary: "A test of the line." });
+    expect(after.signals).toMatchObject({ handoff: ["Wants a person to explain the prices."], sent: ["report"], do_not_contact: true });
+    expect((await callFollowUp(c.id)).queued).toBe(false);
+    // and it is counted in no report
+    const res = await outreachResults("week");
+    expect(res.totals.calls).toBe(0);
+    expect((await listCalls()).find((x) => x.id === c.id)?.is_test).toBe(true);
   });
 });

@@ -7,6 +7,8 @@ export interface CallListItem {
   direction: "outbound" | "inbound";
   /** Who dialled an outbound call: the assistant, or a person calling back. */
   placed_by: "agent" | "person";
+  /** Our own check of the line: shown, marked, and counted nowhere. */
+  is_test: boolean;
   status: string;
   clinic_id: string | null;
   clinic_name: string | null;
@@ -41,7 +43,7 @@ export interface CallTurn {
 
 export async function listCalls(limit = 60): Promise<CallListItem[]> {
   return db()<CallListItem[]>`
-    select c.id, c.direction, c.placed_by, c.status, c.clinic_id, coalesce(cl.site_name, cl.name) as clinic_name, c.phone, c.contact_name, c.attempts,
+    select c.id, c.direction, c.placed_by, c.is_test, c.status, c.clinic_id, coalesce(cl.site_name, cl.name) as clinic_name, c.phone, c.contact_name, c.attempts,
            c.scheduled_for, c.started_at, c.ended_at, c.duration_seconds, c.outcome, c.summary, c.signals, c.review_flags, c.dry_run,
            c.last_error, c.created_at, k.source as consent_source, k.note as consent_note, k.granted_at as consent_at
     from calls c left join clinics cl on cl.id = c.clinic_id left join call_consents k on k.id = c.consent_id

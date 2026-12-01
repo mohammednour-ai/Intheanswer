@@ -47,10 +47,10 @@ export async function listAnswers(): Promise<ApprovedAnswer[]> {
 }
 
 /** The active answers for one use, with every placeholder filled in. */
-export async function answersFor(use: "email" | "phone"): Promise<{ key: string; question: string; answer: string }[]> {
+export async function answersFor(use: "email" | "phone"): Promise<{ key: string; question: string; answer: string; channel: "any" | "phone" }[]> {
   const sql = db();
-  const rows = await sql<{ key: string; question: string; answer: string }[]>`
-    select key, question, answer from approved_answers
+  const rows = await sql<{ key: string; question: string; answer: string; channel: "any" | "phone" }[]>`
+    select key, question, answer, channel from approved_answers
     where active and ${use === "email" ? sql`channel = 'any'` : sql`true`} order by id`;
   return rows.map((r) => ({ ...r, answer: expandAnswer(r.answer) }));
 }

@@ -10,7 +10,8 @@ import { rowTrend, type ComparisonData } from "../reports/monthly";
 import { headline } from "../reports/renderTeaser";
 import type { TeaserData } from "../reports/types";
 import { formatLongDate } from "../time";
-import { answerFixed, bookingTodayFixed, contactFixed, offerFixed, patientTestFixed, reportFixed, reviewsFixed, split, teaserFixed, type FixedLine, type PatientTestResult } from "./fixedLines";
+import { VOICE_NAME } from "../brand";
+import { answerFixed, bookingTodayFixed, bridgeFixed, contactFixed, offerFixed, patientTestFixed, reportFixed, serviceFixed, reviewsFixed, split, teaserFixed, type FixedLine, type PatientTestResult } from "./fixedLines";
 
 /**
  * What the phone agent is allowed to say on one call.
@@ -34,7 +35,7 @@ export interface CallBrief {
   /** Who we are and how the service works. */
   company: string[];
   /** The owner's approved answers to common questions. */
-  answers: { key?: string; question: string; answer: string }[];
+  answers: { key?: string; channel?: string; question: string; answer: string }[];
   contact: { ownerName: string; title: string; businessName: string; phone: string; email: string };
   /** Dollar amounts the agent may say. Anything else is stopped before it is spoken. */
   allowedAmounts: number[];
@@ -182,9 +183,11 @@ function fullLines(d: FullReportData, teaser: TeaserData | null): string[] {
   return out;
 }
 
-export async function approvedAnswers(): Promise<{ key: string; question: string; answer: string }[]> {
-  // The price answer is left out: the plans and their prices are listed in full just above it in the brief.
-  return (await answersFor("phone")).filter((a) => a.key !== "price").map(({ key, question, answer }) => ({ key, question, answer }));
+export async function approvedAnswers(): Promise<{ key: string; channel: string; question: string; answer: string }[]> {
+  // Every active answer, on every call (owner's rule of 30 November 2026): a caller we cannot place gets the same ones.
+  // The price answer is the one exception: it names the price of the plan that is only ever quoted, which
+  // is never said on a call. Each plan's price is its own fixed line instead.
+  return (await answersFor("phone")).filter((a) => a.key !== "price").map(({ key, channel, question, answer }) => ({ key, channel, question, answer }));
 }
 
 const offeredNotes = (has: string | null) => (phoneOfferLines(has).length ? offerNotes(has) : []);
@@ -213,6 +216,8 @@ export function fixedFor(
       ...offers.fixed,
       ...notes.fixed,
       ...(b.playbook?.reassurance ? [{ key: "reassurance", when: "once on a call, and only when their interest is clear", say: b.playbook.reassurance }] : []),
+      ...bridgeFixed(b.playbook?.bridges ?? []),
+      ...serviceFixed(b.playbook?.positioning ?? POSITIONING_SHORT, { voiceName: VOICE_NAME, company: b.company[0] ?? "" }),
       ...company.fixed,
       ...answers.fixed,
       ...(b.clinic ? [reviewsFixed(o.reviews ?? null)] : []),

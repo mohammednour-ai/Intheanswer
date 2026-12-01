@@ -308,9 +308,9 @@ describe("real-time voice: the engine's side", () => {
   it("runs a turn the same way for both paths, and tells the model what a cut-in caller had heard, once", async () => {
     await onIncoming({ callSid: "CArelay3", from: OWNER });
     const [c] = await db()<{ id: string; token: string }[]>`select id, token from calls where provider_call_sid='CArelay3'`;
-    script = [line("We test whether AI assistants recommend local clinics."), line("It starts at 200 dollars a month.")];
+    script = [line("Thanks for calling. What would you like to know first?"), line("It starts at 200 dollars a month.")];
     const o = await takeTurn(c.token, { speech: "What do you do?" });
-    expect(o).toMatchObject({ kind: "say", line: "We test whether AI assistants recommend local clinics.", action: "continue" });
+    expect(o).toMatchObject({ kind: "say", line: "Thanks for calling. What would you like to know first?", action: "continue" });
     await noteCutIn(c.token, "We test whether");
     await takeTurn(c.token, { speech: "How much is it?" });
     await takeTurn(c.token, { speech: "OK." });

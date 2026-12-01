@@ -18,7 +18,8 @@ import { BUYING_LINES, PAINS, checkPlaybook, iceBreaker, linkSent, readBack, sta
 import { briefForClinic, generalBrief, linkRecipient, type CallBrief } from "./brief";
 import { claudeBrain, claudeReviewer, numberAnswer, type Action, type Brain, type Reviewer, type TranscriptLine } from "./agent";
 import { FALLBACK_LINE, checkSpoken, hearsOptOut, type SpokenCheck, type SpokenFlag } from "./guard";
-import { MAX_FIXED_PER_TURN, asksIfBookingIsReal, ownWords } from "./fixedLines";
+import { MAX_FIXED_PER_TURN, approvedLineFor, asksAboutUs, asksIfBookingIsReal, fitInOneTurn, ownWords } from "./fixedLines";
+import { PAIN_PILLAR, PILLAR_WORDS } from "./playbook";
 import { displayPhone, lastTen, normalizeCanadianPhone, speakablePhone, spokenCode } from "./phone";
 import { MAX_ATTEMPTS, callsReady, checkCall, logRefusal, stopAllContact, suppressPhone } from "./rules";
 import { promisesCall, recordCallbackRequest } from "./callbacks";
@@ -117,7 +118,17 @@ interface CallRow {
   state: CallState;
   signals: Signals;
   dry_run: boolean;
+  /** A call we made ourselves to check the line. It reaches no one: no task, no alert, no email, no suppression, and it is in no report. */
+  is_test: boolean;
 }
+
+/**
+ * Our own check calls announce themselves with a call id no real call can have: the provider's ids
+ * are "CA" and 32 hex digits, and this prefix is not hex. The request must still carry a valid
+ * provider signature, like any other.
+ */
+export const TEST_CALL_PREFIX = "CAsetuptest";
+export const isTestCallSid = (sid: string | null | undefined) => !!sid && sid.startsWith(TEST_CALL_PREFIX);
 
 const FINAL = new Set(["completed", "no_answer", "busy", "voicemail", "failed", "cancelled", "blocked"]);
 const MAX_TURNS = 80;
@@ -135,7 +146,7 @@ async function loadCall(where: { token: string } | { id: string } | { sid: strin
   const cond = "token" in where ? sql`token=${where.token}` : "id" in where ? sql`id=${where.id}` : sql`provider_call_sid=${where.sid}`;
   const [c] = await sql<CallRow[]>`
     select id, token, direction, status, clinic_id, report_id, consent_id, phone, contact_name, provider_call_sid, attempts,
-           started_at, duration_seconds, created_at, brief, state, signals, dry_run
+           started_at, duration_seconds, created_at, brief, state, signals, dry_run, is_test
     from calls where ${cond}`;
   return c ?? null;
 }
@@ -343,8 +354,8 @@ export async function onIncoming(p: { callSid: string; from: string }): Promise<
   const usable = settings.calls_enabled && !settings.kill_switch && callsReady().ok && (await spendToday()) < settings.claude_daily_spend_cap_usd;
   const phone = normalizeCanadianPhone(p.from) ?? (p.from || "unknown").slice(0, 40);
   const made = await sql<{ id: string }[]>`
-    insert into calls (token, direction, status, phone, provider_call_sid, started_at, dry_run, attempts)
-    values (${randomToken(24)}, 'inbound', ${usable ? "in_progress" : "completed"}, ${phone}, ${p.callSid}, now(), false, 1)
+    insert into calls (token, direction, status, phone, provider_call_sid, started_at, dry_run, attempts, is_test)
+    values (${randomToken(24)}, 'inbound', ${usable ? "in_progress" : "completed"}, ${phone}, ${p.callSid}, now(), false, 1, ${isTestCallSid(p.callSid)})
     on conflict (provider_call_sid) do nothing returning id`;
   if (!made.length) return hangUp(); // the same call announced twice
   const id = made[0].id;
@@ -376,7 +387,7 @@ async function recordHandoff(c: CallRow, note: string) {
   const who = c.brief?.clinic?.name ?? displayPhone(c.phone);
   const first = !(c.signals.handoff?.length);
   c.signals.handoff = [...(c.signals.handoff ?? []), note].slice(-5);
-  if (!first) return;
+  if (!first || c.is_test) return; // a test call is noted on the call itself and reaches nobody
   // No number here: a clinic is phoned only when it asked for that, and then from the Calls page, through the dial check.
   const how = `Follow up by email. If they asked for a call back, it is listed under "Call backs you were asked for" on the Calls page; a number that did not ask is not phoned.`;
   const link = `Transcript: ${env().APP_URL}/portal/calls#call-${c.id}`;
@@ -393,6 +404,7 @@ async function recordHandoff(c: CallRow, note: string) {
  */
 async function noteCallback(c: CallRow) {
   if (c.signals.callback) return;
+  if (c.is_test) { c.signals.callback = "requested"; return; } // nothing is stored for a test call, and nobody is told
   const who = c.brief?.clinic?.name ?? "A caller";
   const made = await recordCallbackRequest({
     clinicId: c.clinic_id, reportId: c.report_id, phone: c.phone, contactName: c.contact_name, source: "call", callId: c.id, recordedBy: "assistant",
@@ -417,6 +429,10 @@ async function noteCallback(c: CallRow) {
  */
 async function sendRequested(c: CallRow, what: "report" | "checkout", plan?: OnlineTier): Promise<boolean> {
   if (!c.clinic_id || !c.brief?.reportToken) return false;
+  if (c.is_test) { // a test call may use a real clinic's report: the clinic is never written to because of it
+    c.signals.sent = [...new Set([...(c.signals.sent ?? []), what === "checkout" ? `checkout:${plan}` : what])];
+    return true;
+  }
   const to = await linkRecipient(c.clinic_id);
   if (!to) return false;
   const base = env().APP_URL.replace(/\/$/, "");
@@ -577,12 +593,12 @@ export async function takeTurn(token: string, input: TurnInput): Promise<TurnOut
   const out = hearsOptOut(heard);
   if (out === "do_not_contact") {
     c.signals.do_not_contact = true;
-    await stopAllContact(c.phone, c.clinic_id);
+    if (!c.is_test) await stopAllContact(c.phone, c.clinic_id);
     return say(LINES.noContact, "do_not_contact");
   }
   if (out === "do_not_call") {
     c.signals.do_not_call = true;
-    await suppressPhone(c.phone, "asked on a call not to be called", "call", c.clinic_id);
+    if (!c.is_test) await suppressPhone(c.phone, "asked on a call not to be called", "call", c.clinic_id);
     return say(LINES.noCalls, "do_not_call");
   }
 
@@ -722,7 +738,9 @@ export async function takeTurn(token: string, input: TurnInput): Promise<TurnOut
   const fixedByKey = new Map((c.brief.fixed ?? []).map((f) => [f.key, f.say]));
   const useFixed = fixedByKey.size > 0;
   let keys = useFixed && !leaving ? [...new Set(turn.lines ?? [])].filter((k) => fixedByKey.has(k)).slice(0, MAX_FIXED_PER_TURN) : [];
-  const own = useFixed ? ownWords(turn.say) : { kept: turn.say, dropped: [] as string[], about: { result: false, money: false } };
+  const own = useFixed
+    ? ownWords(turn.say, [...fixedByKey.values()])
+    : { kept: turn.say, dropped: [] as string[], about: { result: false, money: false, service: false }, serviceText: "" };
   // "Is AI booking real yet?" has one approved answer. Asked, the caller hears that sentence; of what
   // the model wrote, only a question is kept, so it cannot answer the question a second way.
   let approvedOnly = false;
@@ -737,17 +755,32 @@ export async function takeTurn(token: string, input: TurnInput): Promise<TurnOut
   const numberFlags: SpokenFlag[] = own.dropped.length
     ? [approvedOnly
         ? { code: "approved_answer_only", message: "\"is AI booking real yet?\" has one approved answer: the assistant's own answer was cut" }
-        : { code: "number_in_own_words", message: "a number or a result is said only as a fixed line: the assistant's own sentence was cut" }]
+        : own.about.service
+          ? { code: "service_in_own_words", message: "what our services do is said only as an approved line: the assistant's own sentence was cut" }
+          : { code: "number_in_own_words", message: "a number or a result is said only as a fixed line: the assistant's own sentence was cut" }]
     : [];
+  // It described our services in its own words and asked for no line. When the caller had asked about us,
+  // the approved line it was reaching for is said, or the owner's line for a question nothing answers.
+  if (own.about.service && !keys.length && !leaving && asksAboutUs(heard ?? "")) {
+    const onRecord = pains.filter((p) => PILLAR_WORDS[PAIN_PILLAR[p]]?.test(own.serviceText)).map((p) => `bridge_${p}`);
+    const key = approvedLineFor({ heard: heard ?? "", wrote: own.serviceText, bridges: onRecord, has: (k) => fixedByKey.has(k) });
+    if (key) keys = [key];
+  }
+  // Nobody asked, and nothing else was said: back to the report, as for any part of the service nobody asked about.
+  const unaskedService = own.about.service && !keys.length && !own.kept.trim();
   // It tried to give the result in its own words and asked for no line: the headline is said as written, once.
   if (own.dropped.length && !keys.length && !leaving && own.about.result && fixedByKey.has("headline") && !(c.state.fixedSaid ?? []).includes("headline")) keys = ["headline"];
+  keys = fitInOneTurn(keys, (k) => fixedByKey.get(k)!);
   let fixedPart = keys.map((k) => fixedByKey.get(k)!).join(" ");
+  // An approved line that ends on its own question is followed by nothing: a second question from the model is one too many.
+  if (fixedPart.trim().endsWith("?")) own.kept = "";
 
   // Nothing reaches the caller's ear unchecked: first the wording rules every email obeys, then the playbook.
   const nothingOfItsOwn = !own.kept.trim();
   let checked: SpokenCheck =
     !nothingOfItsOwn ? checkSpoken(own.kept, c.brief)
     : fixedPart ? { ok: true, text: "", flags: [] }                                   // the fixed lines say it all
+    : unaskedService ? { ok: true, text: BACK_TO_REPORT, flags: [] }                   // its whole line described our services, unasked: back to the report
     : own.dropped.length ? { ok: true, text: LINES.exactly, flags: [] }                // its whole line was a number: ask what they want, exactly
     : checkSpoken(turn.say, c.brief);                                                  // nothing at all: the usual fallback
   // A sentence that was cut for its number is not spoken, but what else it said still counts: a promise
@@ -794,6 +827,10 @@ export async function takeTurn(token: string, input: TurnInput): Promise<TurnOut
     if (fixedPart) checked = { ...checked, text: "" };
   }
   if (own.dropped.length) c.signals.numbers_cut = (c.signals.numbers_cut ?? 0) + own.dropped.length;
+  if (unaskedService && checked.ok && !playFlags.length) {
+    c.state.offTrack = (c.state.offTrack ?? 0) + 1;
+    c.signals.playbook_blocks = c.state.offTrack;
+  }
   if (playFlags.length) {
     // off the playbook (a service nobody asked about, a second offer after a no): not a wording fault,
     // so the call goes on, back on the report
@@ -813,15 +850,15 @@ export async function takeTurn(token: string, input: TurnInput): Promise<TurnOut
   switch (turn.action) {
     case "do_not_contact":
       c.signals.do_not_contact = true;
-      await stopAllContact(c.phone, c.clinic_id);
+      if (!c.is_test) await stopAllContact(c.phone, c.clinic_id);
       return say(checked.ok && checked.text ? checked.text : LINES.noContact, "do_not_contact", extra);
     case "do_not_call":
       c.signals.do_not_call = true;
-      await suppressPhone(c.phone, "asked on a call not to be called", "call", c.clinic_id);
+      if (!c.is_test) await suppressPhone(c.phone, "asked on a call not to be called", "call", c.clinic_id);
       return say(checked.ok && checked.text ? checked.text : LINES.noCalls, "do_not_call", extra);
     case "wrong_number":
       c.signals.wrong_number = true;
-      await suppressPhone(c.phone, "wrong number", "wrong_number", c.clinic_id);
+      if (!c.is_test) await suppressPhone(c.phone, "wrong number", "wrong_number", c.clinic_id);
       return say(checked.ok && checked.text ? checked.text : LINES.wrongNumber, "wrong_number", extra);
   }
   // Two lines stopped in one call: the model is off its brief, so a person takes over.
@@ -992,6 +1029,8 @@ export async function reviewCall(callId: string, ctx?: Pick<JobContext, "cost">)
   // What was done on the call outranks how the reviewer reads it.
   const outcome = c.signals.do_not_contact ? "no_contact_wanted" : c.signals.wrong_number ? "wrong_number" : r.review.outcome;
   await sql`update calls set summary=${r.review.summary}, outcome=${outcome}, review_flags=${sql.json(r.review.unsupported as never)}, updated_at=now() where id=${callId}`;
+  // A test call is reviewed like any other, so its transcript shows what the review would have said, and that is all.
+  if (c.is_test) return { outcome, unsupported: r.review.unsupported.length };
 
   const who = c.brief.clinic?.name ?? displayPhone(c.phone);
   const link = `${env().APP_URL}/portal/calls#call-${c.id}`;
@@ -1059,6 +1098,7 @@ export async function callFollowUp(callId: string): Promise<{ queued: boolean; r
   const sql = db();
   const c = await loadCall({ id: callId });
   if (!c?.clinic_id || !c.brief) return { queued: false, reason: "call or clinic missing" };
+  if (c.is_test) return { queued: false, reason: "a test call" };
   const [clinic] = await sql<{ status: string; replied: boolean }[]>`select status::text, replied from clinics where id=${c.clinic_id}`;
   if (!clinic || ["customer", "do_not_contact", "suppressed"].includes(clinic.status)) return { queued: false, reason: `clinic is ${clinic?.status ?? "gone"}` };
   const [later] = await sql`select 1 from calls where clinic_id=${c.clinic_id} and created_at > ${c.created_at} and status='completed' and id <> ${c.id} limit 1`;
