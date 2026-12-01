@@ -18,7 +18,7 @@ import { BUYING_LINES, PAINS, checkPlaybook, iceBreaker, linkSent, readBack, sta
 import { briefForClinic, generalBrief, linkRecipient, type CallBrief } from "./brief";
 import { claudeBrain, claudeReviewer, numberAnswer, type Action, type Brain, type Reviewer, type TranscriptLine } from "./agent";
 import { FALLBACK_LINE, checkSpoken, hearsOptOut, type SpokenCheck, type SpokenFlag } from "./guard";
-import { MAX_FIXED_PER_TURN, ownWords } from "./fixedLines";
+import { MAX_FIXED_PER_TURN, asksIfBookingIsReal, ownWords } from "./fixedLines";
 import { displayPhone, lastTen, normalizeCanadianPhone, speakablePhone, spokenCode } from "./phone";
 import { MAX_ATTEMPTS, callsReady, checkCall, logRefusal, stopAllContact, suppressPhone } from "./rules";
 import { promisesCall, recordCallbackRequest } from "./callbacks";
@@ -723,8 +723,21 @@ export async function takeTurn(token: string, input: TurnInput): Promise<TurnOut
   const useFixed = fixedByKey.size > 0;
   let keys = useFixed && !leaving ? [...new Set(turn.lines ?? [])].filter((k) => fixedByKey.has(k)).slice(0, MAX_FIXED_PER_TURN) : [];
   const own = useFixed ? ownWords(turn.say) : { kept: turn.say, dropped: [] as string[], about: { result: false, money: false } };
+  // "Is AI booking real yet?" has one approved answer. Asked, the caller hears that sentence; of what
+  // the model wrote, only a question is kept, so it cannot answer the question a second way.
+  let approvedOnly = false;
+  if (useFixed && !leaving && fixedByKey.has("booking_today") && asksIfBookingIsReal(heard ?? "")) {
+    const kept = own.kept.split(/(?<=[.?!])\s+/).map((x) => x.trim()).filter(Boolean);
+    const questions = kept.filter((x) => /\?$/.test(x));
+    approvedOnly = questions.length < kept.length;
+    own.dropped.push(...kept.filter((x) => !/\?$/.test(x)));
+    own.kept = questions.join(" ");
+    keys = ["booking_today"];
+  }
   const numberFlags: SpokenFlag[] = own.dropped.length
-    ? [{ code: "number_in_own_words", message: "a number or a result is said only as a fixed line: the assistant's own sentence was cut" }]
+    ? [approvedOnly
+        ? { code: "approved_answer_only", message: "\"is AI booking real yet?\" has one approved answer: the assistant's own answer was cut" }
+        : { code: "number_in_own_words", message: "a number or a result is said only as a fixed line: the assistant's own sentence was cut" }]
     : [];
   // It tried to give the result in its own words and asked for no line: the headline is said as written, once.
   if (own.dropped.length && !keys.length && !leaving && own.about.result && fixedByKey.has("headline") && !(c.state.fixedSaid ?? []).includes("headline")) keys = ["headline"];

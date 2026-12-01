@@ -11,7 +11,7 @@ import { normalizeCanadianPhone, spokenCode, speakablePhone } from "@/lib/calls/
 import { sayAndHangUp, sayAndListen } from "@/lib/calls/twiml";
 import { checkSpoken, hearsOptOut, FALLBACK_LINE } from "@/lib/calls/guard";
 import { agentBriefText, allowedAmounts, briefForClinic, briefText, generalBrief, offerLines } from "@/lib/calls/brief";
-import { PATIENT_TEST_SPOKEN, hasNumber, ownWords, patientTestFixed } from "@/lib/calls/fixedLines";
+import { BOOKING_TODAY_GENERAL, PATIENT_TEST_SPOKEN, asksIfBookingIsReal, bookingTodayFixed, hasNumber, ownWords, patientTestFixed } from "@/lib/calls/fixedLines";
 import { numberAnswer, reviewTranscript, systemPrompt, type Brain, type AgentTurn, type TranscriptLine } from "@/lib/calls/agent";
 import { callsStartedToday, isPhoneSuppressed, suppressPhone } from "@/lib/calls/rules";
 import { dialAsPerson, finishPersonCall, listCallbacks, listRefusals, promisesCall, recordCallbackRequest } from "@/lib/calls/callbacks";
@@ -1467,11 +1467,31 @@ describe("the booking test on a call: one fixed line per outcome", () => {
       expect(line, o).not.toMatch(/ChatGPT|Claude|Gemini|OpenAI|Copilot|Perplexity|revenue|los(e|t|ing) patients/i);
     }
     expect(Object.keys(PATIENT_TEST_SPOKEN).sort()).toEqual(["booking_step", "needs_login", "no_way", "phone_or_contact", "request_form"]);
-    // the approved answer to "is AI booking real yet?"
-    expect(said("no_way")[1]).toEqual({
-      key: "booking_today", when: expect.any(String),
-      say: "It has started in some markets and categories. For Canadian clinics it is early. This test shows where your site stands.",
-    });
+    // the approved answer to "is AI booking real yet?": the owner's sentence for a clinic with a result,
+    // and the same answer without "this test" for a caller who has none
+    expect(bookingTodayFixed(true).say).toBe("It has started in some markets and categories. For Canadian clinics it is early. This test shows where your site stands.");
+    expect(bookingTodayFixed(false).say).toBe("It has started in some markets and categories. For Canadian clinics it is early. Our booking test shows where a clinic's website stands.");
+  });
+
+  // Found on the live line on 30 November 2026: asked "Is AI booking real yet?", the model answered "It is, and our AI phone receptionist can take bookings...".
+  it("answers 'is AI booking real yet?' with the approved sentence only, whatever the model wrote", async () => {
+    expect(asksIfBookingIsReal("Is AI booking real yet?")).toBe(true);
+    expect(asksIfBookingIsReal("Are patients' AI agents actually booking appointments today")).toBe(true);
+    expect(asksIfBookingIsReal("Can an assistant really book with a clinic now?")).toBe(true);
+    expect(asksIfBookingIsReal("And can an AI book with us?")).toBe(false); // that is a question about their site: the result line answers it
+    expect(asksIfBookingIsReal("Do you book appointments for us?")).toBe(false);
+
+    // a caller we cannot place has no report, but the approved answer is on every call
+    await onIncoming({ callSid: "CAreal1", from: "anonymous" });
+    const c = await onlyCall();
+    script = [line("It is, and our AI phone receptionist can take bookings and messages after hours or when the front desk is busy. Is booking something you're looking at for your clinic?")];
+    const xml = await onTurn(c.token, { speech: "Is AI booking real yet?" });
+    expect(xml).toContain(`${BOOKING_TODAY_GENERAL.replace(/'/g, "&apos;")} Is booking something you&apos;re looking at for your clinic?`);
+    expect(xml).not.toContain("It is, and");
+    expect(xml).not.toContain("receptionist");
+    const t = await turns(c.id);
+    expect(t.at(-1)!.blocked_text).toContain("It is, and our AI phone receptionist");
+    expect(systemPrompt(asked[0].brief, "inbound", "They phoned us.")).toContain("Never say that patients' agents are booking at Ontario clinics today");
   });
 
   it("is said only for a finished run on the clinic's real site whose clip passed the gate", async () => {
@@ -1496,7 +1516,7 @@ describe("the booking test on a call: one fixed line per outcome", () => {
     const b = (await briefForClinic(c.clinicId))!;
     const line = b.fixed!.find((f) => f.key === "patient_test")!.say;
     expect(line).toMatch(/^On [A-Z][a-z]+ \d{1,2}, \d{4} we gave one AI browsing agent one patient task on your website\. It found that booking needs a login\./);
-    expect(b.fixed!.map((f) => f.key)).toContain("booking_today");
+    expect(b.fixed!.find((f) => f.key === "booking_today")!.say).toContain("This test shows where your site stands.");
     const prompt = systemPrompt(b, "outbound", "asked");
     expect(prompt).toContain('the fixed line "patient_test"');
     expect(prompt).toContain("Never say that patients' agents are booking at Ontario clinics today");

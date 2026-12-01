@@ -10,7 +10,7 @@ import { rowTrend, type ComparisonData } from "../reports/monthly";
 import { headline } from "../reports/renderTeaser";
 import type { TeaserData } from "../reports/types";
 import { formatLongDate } from "../time";
-import { answerFixed, contactFixed, offerFixed, patientTestFixed, reportFixed, reviewsFixed, split, teaserFixed, type FixedLine, type PatientTestResult } from "./fixedLines";
+import { answerFixed, bookingTodayFixed, contactFixed, offerFixed, patientTestFixed, reportFixed, reviewsFixed, split, teaserFixed, type FixedLine, type PatientTestResult } from "./fixedLines";
 
 /**
  * What the phone agent is allowed to say on one call.
@@ -209,6 +209,7 @@ export function fixedFor(
     fixed: [
       ...report,
       ...(b.clinic ? patientTestFixed(o.patientTest) : []),
+      bookingTodayFixed(!!(b.clinic && o.patientTest)),
       ...offers.fixed,
       ...notes.fixed,
       ...(b.playbook?.reassurance ? [{ key: "reassurance", when: "once on a call, and only when their interest is clear", say: b.playbook.reassurance }] : []),

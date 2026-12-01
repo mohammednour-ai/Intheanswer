@@ -247,6 +247,29 @@ const PATIENT_TEST_WAS = "That was one AI browsing agent, one task and one run. 
 
 /** The approved answer to "is AI booking real yet?". We never say that patients' agents are booking at Ontario clinics today. */
 export const BOOKING_TODAY_SPOKEN = "It has started in some markets and categories. For Canadian clinics it is early. This test shows where your site stands.";
+/** The same answer for a caller whose clinic has no booking test result: there is no "this test" to point to. */
+export const BOOKING_TODAY_GENERAL = "It has started in some markets and categories. For Canadian clinics it is early. Our booking test shows where a clinic's website stands.";
+
+/**
+ * The approved answer, on every call. It is the only answer to that question: the engine says it
+ * whenever the caller asks (see `asksIfBookingIsReal`), whatever the model wrote.
+ */
+export function bookingTodayFixed(hasResult: boolean): FixedLine {
+  return {
+    key: "booking_today",
+    when: 'they ask "is AI booking real yet?", or whether patients or their AI agents book appointments this way today',
+    say: hasResult ? BOOKING_TODAY_SPOKEN : BOOKING_TODAY_GENERAL,
+  };
+}
+
+const AI_WORD = "(?:ai|a\\.i\\.|agents?|assistants?|bots?|robots?|chatbots?|chatgpt)";
+const AI_AND_BOOKING = new RegExp(`\\b${AI_WORD}\\b[^.?!]*\\bbook(?:s|ed|ing|ings)?\\b|\\bbook(?:s|ed|ing|ings)?\\b[^.?!]*\\b${AI_WORD}\\b`, "i");
+const IS_IT_REAL = /\b(?:real|really|yet|already|today|now|nowadays|actually|happening|true|these days|a thing)\b/i;
+
+/** Did the caller just ask whether AI booking is real yet, in whatever words? */
+export function asksIfBookingIsReal(heard: string): boolean {
+  return AI_AND_BOOKING.test(heard) && IS_IT_REAL.test(heard);
+}
 
 /** The patient-test lines for a clinic that has a result. An outcome we have no sentence for is not said at all. */
 export function patientTestFixed(r: PatientTestResult | null | undefined): FixedLine[] {
@@ -258,7 +281,6 @@ export function patientTestFixed(r: PatientTestResult | null | undefined): Fixed
       when: "the result of the booking test on their website: one fact, with its date",
       say: `On ${r.date} we gave one AI browsing agent one patient task on your website. ${what(r)} ${PATIENT_TEST_WAS}`,
     },
-    { key: "booking_today", when: 'they ask "is AI booking real yet?" or whether patients book this way today', say: BOOKING_TODAY_SPOKEN },
   ];
 }
 
